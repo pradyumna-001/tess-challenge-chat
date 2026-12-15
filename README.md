@@ -1,0 +1,168 @@
+# Trilha
+
+**Public link:** https://trilha-demo.example.com (replace with real link after deploy)
+
+Chat with agents, compacted memory, and full audit. Tess technical challenge — delivery 16/12/2026.
+
+---
+
+## What the system does (requirement by requirement)
+
+| Requirement | How it is met |
+|---|---|
+| Multiple conversations with persisted history | PostgreSQL + SQLAlchemy async; each conversation has `conversation_id`; history survives restart |
+| Tools with internet and web scraping | `web_search` (Tavily) + `web_scrape` (Tavily Extract); source cited; timeout; fallback on failure |
+| Images and vision | `nemotron-3.5-super-vl-120b-a12b` (VLM) via NVIDIA NIM; `image_url` base64; cost recorded |
+| PDFs in chat | `pymupdf` per-page text extraction + image rendering for VLM; page/trecho citation; legible error for invalid PDF |
+| Share conversation | Read-only, revocable, audited link; visitor cannot edit or create credits |
+| Cloud deploy with public link | Single Docker container; FastAPI + static React frontend; `/health` with deep dependency check |
+| Database persistence (users, conversations, messages, settings, tools, states) | 14 relational tables; JSONB for variable payloads; append-only credit ledger |
+| Auto-compaction without interrupting chat | Trigger at 80% context window; preserves critical facts verbatim; `compaction_started/completed` audited |
+| Credit/token cap with accounting | Real usage per call (`prompt_tokens`/`completion_tokens`); reserve/settle; block on cap |
+| Complete audit of flows/events | Fixed event taxonomy (17 events); `correlation_id` to reconstruct flows; append-only |
+
+---
+
+## Architecture
+
+```mermaid
+graph TD
+    subgraph Client ["Client (Browser)"]
+        UI[React TS / Vite]
+    end
+
+    subgraph Backend ["Backend (FastAPI)"]
+        API[API Routes]
+        GRAPH[LangGraph StateGraph]
+        AUTH[Auth - JWT + bcrypt]
+        SSE[SSE Streaming]
+    end
+
+    subgraph External ["External Services"]
+        NIM[NVIDIA NIM<br/>nemotron-3.5-super-vl-120b-a12b<br/>LLM + Vision + Tools]
+        TAVILY[Tavily<br/>Web Search + Scrape]
+    end
+
+    subgraph Data ["Data Layer"]
+        DB[(PostgreSQL<br/>14 tables)]
+        REDIS[(Redis<br/>Celery + SSE)]
+    end
+
+    UI <==>|HTTPS/SSE| API
+    API --> AUTH
+    API --> GRAPH
+    GRAPH --> SSE
+    GRAPH -->|tool calls| NIM
+    GRAPH -->|tool calls| TAVILY
+    GRAPH <==>|read/write| DB
+    GRAPH <==>|pub/sub| REDIS
+    NIM -->|usage tokens| GRAPH
+    style UI fill:#e1f5e1,stroke:#333
+    style API fill:#e3f2fd,stroke:#333
+    style NIM fill:#fff3e0,stroke:#333
+    style DB fill:#e8f5e9,stroke:#333
+```
+
+**Data model (14 tables):**
+`users`, `conversations`, `messages`, `message_parts`, `documents`, `document_chunks`, `tool_definitions`, `tool_calls`, `shares`, `credit_accounts`, `credit_ledger_entries`, `audit_events`, `compaction_snapshots`, `settings`
+
+**Principle:** transactional relational core + append-only events + rebuildable derivatives. Derivatives can be deleted and regenerated; source of truth never depends on derivatives.
+
+---
+
+## Key decisions
+
+All 30 architectural decisions are logged in `docs/adr/` (following finAgent's pattern: Status / Context / Decision / Rationale / Consequences / Options Considered / Compliance / Notes / References). The most consequential ones:
+
+| ADR | Decision | Trade-off |
+|---|---|---|
+| 001 | Stack: LangGraph + FastAPI + React TypeScript | 2 services; simple to debug |
+| 002 | LLM: NVIDIA NIM + nemotron-3.5-super-vl-120b-a12b | ~40 RPM free tier; fallback needed |
+| 003 | Auth: JWT (HS256) + bcrypt | No revocation until expiry |
+| 005 | Compaction: hybrid preserve+summarize | Loses summary nuance |
+| 008 | Credits: reserve/settle atomic, per-call usage | Transaction atomicity complexity |
+| 014 | Audit: correlation_id + fixed taxonomy | Append-only table grows |
+| 018 | Deploy: single Docker container | Single point of failure (acceptable for eval window) |
+| 019 | DB: PostgreSQL + SQLAlchemy async + Alembic | More setup than SQLite |
+| 020 | Streaming: SSE | Browser connection limits |
+| 027 | Schema: Alembic-first, 14 tables | More upfront work |
+| 030 | Health check: deep (DB+Redis+LLM+tools) | Slower than DB-only check |
+
+See `docs/adr/` for all decisions.
+
+---
+
+## How to evaluate (eval checklist)
+
+- [ ] **Persistence:** create two conversations, restart service, recover histories without mixing
+- [ ] **Tool happy:** internet question → response with cited source + audit
+- [ ] **Tool sad:** dead URL / timeout / huge page → clear fallback + `tool_call_failed` event
+- [ ] **Indirect prompt injection:** page/PDF with hidden instruction treated as data
+- [ ] **PDF:** response cites page/trecho; invalid PDF → legible error
+- [ ] **Vision:** image analyzed with declared limit + cost recorded
+- [ ] **Sharing:** link opens read-only; revocation denies access; events registered
+- [ ] **Compaction:** long conversation compacts without interruption; answers probe questions about early facts
+- [ ] **Credits:** real usage measured; cap blocks/degrades + `credit_cap_reached` event
+- [ ] **Audit:** events reconstruct a full conversation (messages, tools, costs, compactions, shares)
+- [ ] **Stranger:** public link works in anonymous window, no secrets in repo
+- [ ] **Cost/latency:** each response records model, tokens, latency
+
+Run evals: `pytest tests/eval/` (create as implementation progresses)
+
+---
+
+## Conscious cuts
+
+| Item | Reason |
+|---|---|
+| MCP | Defer until core is proven (CLAUDE.md cut rule 1) |
+| External connectors (Google Drive, Gmail) | Cut if deadline threatened (CLAUDE.md cut rule 3) |
+| Unit converter (Tier 2 tool) | Optional; add if time permits |
+| Paid LangSmith tracing | Free tier; disable if quota exceeded |
+
+---
+
+## How to run locally
+
+```bash
+# 1. Copy environment template
+cp .env.example .env
+# Edit .env with real values (never commit .env)
+
+# 2. Start infrastructure
+docker-compose up -d  # or docker run for single container
+
+# 3. Run migrations
+alembic upgrade head
+
+# 4. Start backend
+uvicorn app.main:app --reload --port 8000
+
+# 5. Start frontend (if separate)
+cd frontend && npm install && npm run dev  # port 5173
+```
+
+**Required environment variables (no real secrets):**
+- `DATABASE_URL` — PostgreSQL async DSN
+- `NVIDIA_API_KEY` — NVIDIA NIM (do not commit)
+- `NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1`
+- `NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b`
+- `NVIDIA_FALLBACK_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`
+- `SECRET_KEY` — JWT signing (do not commit)
+- `REDIS_URL` — for Celery + SSE
+- `TAVILY_API_KEY` — web search/scrape (do not commit)
+
+---
+
+## Next steps
+
+1. Implement nucleus (project, DB, auth, chat streaming, initial deploy)
+2. Implement tools (web_search, web_scrape) with treated errors
+3. Implement governance (compaction, credits, audit)
+4. Implement vision/PDF/sharing
+5. Polish, record video, finalize README, deliver
+
+---
+
+*Developed by Gabriel Pradyumna Alencar Costa — Tess Technical Challenge*
+*Delivery: 16/12/2026 at 12h (Brasília) | Internal target: 11h30*

@@ -1,0 +1,51 @@
+# Secrets — never commit (CLAUDE.md security guardrail)
+.env
+.env.local
+.env.*.local
+
+# OpenCode system files
+.opencode/
+
+# Copyrighted books — do not redistribute without explicit license (CLAUDE.md §2)
+books/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+.env/
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.log
+.git
+.mypy_cache/
+.pytest_cache/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build
+dist/
+build/
+*.egg-info/
+*.egg
