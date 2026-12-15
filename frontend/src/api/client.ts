@@ -86,7 +86,7 @@ export function jsonBody(data: unknown): string {
 export interface Conversation {
   id: string;
   title: string | null;
-  created_at: string;
+  created_at?: string;
   updated_at: string;
 }
 

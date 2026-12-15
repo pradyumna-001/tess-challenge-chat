@@ -56,6 +56,7 @@ export default function ChatList() {
 
       <button
         onClick={handleCreate}
+        aria-label={createMutation.isPending ? "Criando conversa…" : "Nova conversa"}
         disabled={createMutation.isPending}
         style={{
           marginBottom: "1.5rem",

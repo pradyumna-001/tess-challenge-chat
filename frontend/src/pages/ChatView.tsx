@@ -103,6 +103,7 @@ export default function ChatView() {
       <div style={{ marginBottom: "1rem" }}>
         <button
           onClick={() => navigate("/conversations")}
+          aria-label="Voltar às conversas"
           style={{
             textAlign: "left",
             background: "none",
@@ -131,13 +132,14 @@ export default function ChatView() {
           }}
         >
           {error}
-          <button onClick={clearError} style={{ marginLeft: "auto" }}>
+          <button onClick={clearError} aria-label="Fechar erro" style={{ marginLeft: "auto" }}>
             Dispensar
           </button>
         </div>
       )}
 
       <div
+        aria-live="polite"
         style={{
           border: "1px solid #ddd",
           borderRadius: "8px",
@@ -192,6 +194,7 @@ export default function ChatView() {
         />
         <button
           type="submit"
+          aria-label={isStreaming ? "Enviando mensagem…" : "Enviar mensagem"}
           disabled={isStreaming || !inputRef.current?.value.trim()}
           style={{
             padding: "0.6rem 1.2rem",
