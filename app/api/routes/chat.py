@@ -118,6 +118,9 @@ async def _save_message(
     return msg
 
 
+from sqlalchemy.orm import selectinload
+
+
 async def _load_messages(
     db: AsyncSession, conversation_id: str
 ) -> list[dict[str, Any]]:
@@ -125,6 +128,7 @@ async def _load_messages(
         select(Message)
         .where(Message.conversation_id == conversation_id)
         .order_by(Message.order_number)
+        .options(selectinload(Message.parts))
     )
     messages = []
     for m in result.scalars().all():
