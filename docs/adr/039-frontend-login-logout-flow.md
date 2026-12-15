@@ -26,6 +26,7 @@ Logout clears browser-side access and cached private data but does not revoke a 
 ## Test/eval
 - Frontend tests verify direct navigation after successful login, visible generic login failure, session survival across reload, and logout returning to `/login`.
 - Run `npm run test -- --run` and `npm run build` in `frontend/`.
+- Validation result: all 36 frontend tests passed and the production build succeeded.
 
 ## Audit and cost impact
 - `auth_login` remains unchanged. Logout is client-side only and creates no server audit event.
