@@ -1,0 +1,204 @@
+"""Shared pytest fixtures for the Trilha test suite.
+
+Provides:
+
+- ``postgres_container`` — session-scoped testcontainers PostgreSQL
+  (started lazily only when a test requests ``db_session``).
+- Alembic migrations run once on the test DB before tests run.
+- ``db_session`` — function-scoped async SQLAlchemy session; every test
+  runs in a transaction that is rolled back afterwards, keeping tests
+  isolated without dropping/recreating tables.
+- ``client`` — FastAPI TestClient with ``get_db`` overridden to the test
+  session.
+- Auth fixtures: ``test_user`` (persisted user), ``auth_headers`` (valid
+  Bearer JWT), ``override_current_user`` (bypass JWT validation).
+
+Unit tests (tests/unit/) do not request ``db_session`` and therefore never
+start Docker. Integration (tests/integration/) and eval (tests/eval/)
+tests request ``db_session`` and use the real test database.
+
+Sources: ADR 032 (layered test pattern), ADR 024 (eval harness),
+finAgent tests/conftest.py pattern (pytest + pytest-asyncio +
+testcontainers[postgres]).
+"""
+
+from collections.abc import AsyncGenerator
+import os
+import subprocess
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from testcontainers.community.postgres import PostgresContainer
+
+from app.main import app
+from app.api.deps import get_current_manager
+from app.db.session import get_db
+from app.core.config import settings
+from app.core.security import create_access_token
+from app.db.models import Base, User
+
+
+# ---------------------------------------------------------------------------
+# Session-scoped test database (testcontainers[postgres])
+# ---------------------------------------------------------------------------
+
+_postgres_container: PostgresContainer | None = None
+_test_engine = None
+_test_session_factory = None
+
+
+def _run_alembic_upgrade(database_url: str) -> None:
+    """Run ``alembic upgrade head`` against the given sync database URL."""
+    env = os.environ.copy()
+    env["DATABASE_URL"] = database_url
+    result = subprocess.run(
+        ["alembic", "upgrade", "head"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"alembic upgrade head failed:\n{result.stdout}\n{result.stderr}"
+        )
+
+
+@pytest.fixture(scope="session")
+def postgres_container() -> str:
+    """Start a testcontainers PostgreSQL container (session scope).
+
+    Returns the async SQLAlchemy DATABASE_URL. Runs Alembic migrations
+    once on the container DB before yielding. Docker is only started when
+    a test actually requests ``db_session`` (fixtures are lazy).
+    """
+    global _postgres_container, _test_engine, _test_session_factory
+
+    _postgres_container = PostgresContainer(
+        "postgres:15-alpine",
+        driver="psycopg2",
+    )
+    _postgres_container.start()
+
+    # testcontainers returns a sync URL like:
+    #   postgresql+psycopg2://test:test@localhost:PORT/test
+    sync_url = _postgres_container.get_connection_url()
+
+    # Async URL for SQLAlchemy asyncpg engine.
+    async_url = sync_url.replace("postgresql+psycopg2://", "postgresql+asyncpg://")
+    # Sync URL for Alembic (psycopg driver).
+    alembic_url = sync_url.replace("postgresql+psycopg2://", "postgresql+psycopg://")
+
+    # Point settings at the test DB.
+    settings.DATABASE_URL = async_url
+    settings.MIGRATION_DATABASE_URL = alembic_url
+
+    # Create async engine + sessionmaker for tests.
+    _test_engine = create_async_engine(async_url, echo=False, pool_pre_ping=True)
+    _test_session_factory = async_sessionmaker(
+        bind=_test_engine, class_=AsyncSession, expire_on_commit=False
+    )
+
+    # Run Alembic migrations on the test DB (14 tables).
+    _run_alembic_upgrade(alembic_url)
+
+    yield async_url
+
+    # Teardown.
+    if _test_engine:
+        import asyncio
+
+        asyncio.get_event_loop().run_until_complete(_test_engine.dispose())
+    if _postgres_container:
+        _postgres_container.stop()
+
+
+# ---------------------------------------------------------------------------
+# Function-scoped DB session with per-test transaction rollback
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+async def db_session(postgres_container) -> AsyncGenerator[AsyncSession, None]:
+    """Provide an async DB session for one test.
+
+    Every test runs inside a transaction that is rolled back when the
+    fixture tears down, so tests are isolated without recreating tables.
+    """
+    async with _test_session_factory() as session:
+        await session.begin()
+        try:
+            yield session
+        finally:
+            await session.rollback()
+
+
+# ---------------------------------------------------------------------------
+# FastAPI TestClient with get_db overridden to the test session
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def client(db_session) -> TestClient:
+    """FastAPI TestClient whose ``get_db`` dependency yields the test session.
+
+    Dependency overrides are cleared after the test to avoid leaking
+    between tests.
+    """
+
+    async def _yield_db_session() -> AsyncGenerator[AsyncSession, None]:
+        yield db_session
+
+    app.dependency_overrides[get_db] = _yield_db_session
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
+# Auth fixtures
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+async def test_user(db_session) -> User:
+    """Create and persist a test user in the test DB."""
+    from app.core.security import hash_password
+
+    user = User(
+        email="test-user@example.com",
+        password_hash=hash_password("test-password"),
+        is_active=True,
+    )
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+    return user
+
+
+@pytest.fixture
+def auth_headers(test_user) -> dict[str, str]:
+    """Return ``Authorization`` headers with a valid Bearer JWT for test_user."""
+    token = create_access_token({"sub": str(test_user.id)})
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def override_current_user(test_user):
+    """Override ``get_current_manager`` to return test_user (bypasses JWT).
+
+    Use this in route tests that don't want to deal with JWT tokens.
+    Overrides are cleared after the test.
+    """
+
+    async def _get_current_manager():
+        return test_user
+
+    app.dependency_overrides[get_current_manager] = _get_current_manager
+    try:
+        yield test_user
+    finally:
+        app.dependency_overrides.pop(get_current_manager, None)
