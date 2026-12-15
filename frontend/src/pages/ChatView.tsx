@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useChat } from "../hooks/useChat";
 import { fetchHistory, Message } from "../api/client";
+import LogoutButton from "../components/LogoutButton";
 
 /**
  * ChatView — displays a single conversation and streams assistant responses.
@@ -100,7 +101,14 @@ export default function ChatView() {
 
   return (
     <div style={{ padding: "2rem", maxWidth: "800px", margin: "0 auto" }}>
-      <div style={{ marginBottom: "1rem" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: "1rem",
+        }}
+      >
         <button
           onClick={() => navigate("/conversations")}
           aria-label="Voltar às conversas"
@@ -116,6 +124,7 @@ export default function ChatView() {
         >
           ← Conversas
         </button>
+        <LogoutButton />
       </div>
 
       {error && (

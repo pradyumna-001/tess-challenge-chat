@@ -35,7 +35,14 @@ function App() {
                 : <Navigate to="/login" replace={true} />
             }
           />
-          <Route path="/conversations" element={<ChatList />} />
+          <Route
+            path="/conversations"
+            element={
+              <ProtectedRoute>
+                <ChatList />
+              </ProtectedRoute>
+            }
+          />
           <Route
             path="/chat/:id"
             element={
