@@ -1,14 +1,17 @@
 """LangGraph agent nodes: ``llm_reason`` -> ``tool_execute`` -> ``respond``.
 
-M2 (nucleus): text-only streaming chat. Tools (web_search, scrape, …) are
-wired in M3, so ``tool_execute`` is a pass-through for now. The LLM is
+M2 (nucleus): text-only chat. ``llm_stream`` delivers **real token streaming**
+(OpenAI-compatible ``stream=True``) so the client receives deltas as they arrive
+rather than waiting for full generation. ``llm_reason`` consumes the same stream
+and accumulates it for the graph / non-streaming path. Tools (web_search, scrape,
+…) are wired in M3, so ``tool_execute`` is a pass-through for now. The LLM is
 NVIDIA NIM, reached through its OpenAI-compatible endpoint.
 """
 
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, AsyncGenerator, Tuple
 
 from openai import AsyncOpenAI
 
@@ -23,38 +26,72 @@ _client = AsyncOpenAI(
 _MODEL = settings.NVIDIA_MODEL
 
 
+async def _stream_completion(
+    messages: list[dict[str, Any]],
+    client: AsyncOpenAI,
+) -> AsyncGenerator[str, None]:
+    """Yield text deltas from NVIDIA NIM as they arrive (``stream=True``)."""
+    completion = await client.chat.completions.create(
+        model=_MODEL,
+        messages=messages,
+        stream=True,
+        temperature=0.7,
+    )
+    async for chunk in completion:
+        delta = chunk.choices[0].delta.content or ""
+        if delta:
+            yield delta
+
+
+async def llm_stream(
+    state: AgentState,
+    client: AsyncOpenAI | None = None,
+) -> AsyncGenerator[Tuple[str, str], None]:
+    """Stream the LLM response token-by-token.
+
+    Yields ``(delta, accumulated)`` pairs so the caller can emit each delta as
+    an SSE ``token`` event in real time. ``accumulated`` after the last yield is
+    the complete response, ready to persist.
+
+    ``client`` allows dependency injection in tests (defaults to the module
+    NVIDIA NIM client).
+    """
+    openai_client = client or _client
+    messages: list[dict[str, Any]] = [
+        {"role": m.get("role", "user"), "content": m.get("content", "")}
+        for m in state.get("messages", [])
+    ]
+    if state.get("user_message"):
+        messages.append({"role": "user", "content": state["user_message"]})
+
+    accumulated = ""
+    async for delta in _stream_completion(messages, openai_client):
+        accumulated += delta
+        yield delta, accumulated
+
+
 async def llm_reason(state: AgentState) -> AgentState:
-    """Call the LLM with the conversation history and produce a response."""
+    """Call the LLM and accumulate the full response (graph / non-stream path).
+
+    Consumes ``llm_stream`` to completion and returns the assembled response,
+    mirroring the streaming path so both code paths share the LLM call.
+    """
     start = time.perf_counter()
+    accumulated = ""
     try:
-        messages: list[dict[str, Any]] = [
-            {"role": m.get("role", "user"), "content": m.get("content", "")}
-            for m in state.get("messages", [])
-        ]
-        if state.get("user_message"):
-            messages.append({"role": "user", "content": state["user_message"]})
-
-        completion = await _client.chat.completions.create(
-            model=_MODEL,
-            messages=messages,
-            stream=False,
-            temperature=0.7,
-        )
-
-        choice = completion.choices[0]
-        content = choice.message.content or ""
-        usage = completion.usage
-
+        async for _delta, accumulated in llm_stream(state):
+            pass
+        # Tool calls are not requested in M2 (no tools registered).
         return {
             **state,
-            "response": content,
+            "response": accumulated,
             "model": _MODEL,
-            "tokens_used": getattr(usage, "total_tokens", None) if usage else None,
+            "tokens_used": None,
             "latency_ms": int((time.perf_counter() - start) * 1000),
-            "next": "tool_execute" if choice.message.tool_calls else "respond",
+            "next": "respond",
             "error": None,
         }
-    except Exception as exc:  # noqa: BLE001 — surface as a graph error event
+    except Exception as exc:  # surface as a graph error event
         return {
             **state,
             "error": f"llm_reason: {exc}",
