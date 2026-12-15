@@ -9,10 +9,10 @@ services:
       redis:
         condition: service_healthy
     environment:
-      - DATABASE_URL=postgresql+asyncpg://trilha:trilha@db:5432/trilha
-      - MIGRATION_DATABASE_URL=postgresql+psycopg://trilha:trilha@db:5432/trilha
+      - DATABASE_URL=postgresql+asyncpg://trilha:trilha@host.docker.internal:5432/trilha
+      - MIGRATION_DATABASE_URL=postgresql+psycopg://trilha:trilha@host.docker.internal:5432/trilha
       - POSTGRES_PASSWORD=trilha
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_URL=redis://host.docker.internal:6379/0
       - SECRET_KEY=dev-secret-change-in-production
       - ENVIRONMENT=development
       - NVIDIA_API_KEY=${NVIDIA_API_KEY}
@@ -37,6 +37,8 @@ services:
       POSTGRES_USER: trilha
       POSTGRES_PASSWORD: trilha
       POSTGRES_DB: trilha
+    ports:
+      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -48,6 +50,8 @@ services:
 
   redis:
     image: redis:7-alpine
+    ports:
+      - "6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
