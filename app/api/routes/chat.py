@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_manager
-from app.db.models import Conversation, Message
+from app.db.models import AuditEvent, Conversation, Message
 from app.db.session import get_db
 from app.graph.checkpointer import build_state, checkpointer, thread_config
 from app.graph.nodes import llm_reason, respond, tool_execute
@@ -141,6 +141,28 @@ def _sse(event: str, data: Any) -> str:
     return f"event: {event}\ndata: {payload}\n\n"
 
 
+async def _audit(
+    db: AsyncSession,
+    event_name: str,
+    conversation_id: str | None,
+    user_id: str,
+    correlation_id: str | None,
+    status: str = "succeeded",
+    error_message: str | None = None,
+):
+    """Append an audit event (append-only ledger, M2-04 taxonomy)."""
+    db.add(
+        AuditEvent(
+            event_name=event_name,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            correlation_id=correlation_id or "",
+            status=status,
+            error_message=error_message,
+        )
+    )
+
+
 @router.post("/{conversation_id}/message")
 async def send_message(
     conversation_id: str,
@@ -151,17 +173,24 @@ async def send_message(
 ):
     """Send a message and receive a streaming SSE response."""
     correlation_id = getattr(request.state, "correlation_id", None)
-    conv_id = await _ensure_conversation(db, str(current_user.id), conversation_id)
+    user_id = str(current_user.id)
+    is_new = conversation_id == "new"
+    conv_id = await _ensure_conversation(db, user_id, conversation_id)
 
     # Persist the user's message.
     await _save_message(db, conv_id, "user", body.content)
+
+    # Audit: new conversation + user message sent.
+    if is_new:
+        await _audit(db, "conversation_created", conv_id, user_id, correlation_id)
+    await _audit(db, "message_sent", conv_id, user_id, correlation_id)
     await db.commit()
 
     # Load history and build graph state.
     history = await _load_messages(db, conv_id)
     state: AgentState = build_state(
         conversation_id=conv_id,
-        user_id=str(current_user.id),
+        user_id=user_id,
         correlation_id=correlation_id or "",
         messages=history,
         user_message=body.content,
@@ -172,20 +201,34 @@ async def send_message(
 
     async def event_stream():
         start = time.perf_counter()
+        error: str | None = None
         try:
             final_state = await graph.ainvoke(state, config)
             response = final_state.get("response") or ""
             error = final_state.get("error")
+        except Exception as exc:  # noqa: BLE001
+            error = f"stream failed: {exc}"
+            response = ""
+
+        # Persist the assistant message + audit completion before streaming
+        # so the turn is durable even if the client disconnects mid-stream.
+        if response:
+            await _save_message(db, conv_id, "assistant", response)
+        await _audit(
+            db,
+            "message_completed",
+            conv_id,
+            user_id,
+            correlation_id,
+            status="failed" if error else "succeeded",
+            error_message=error,
+        )
+        await db.commit()
+
+        try:
             if error:
                 yield _sse("error", {"message": error})
                 return
-
-            # Persist the assistant message before streaming so it is durable
-            # even if the client disconnects mid-stream.
-            if response:
-                await _save_message(db, conv_id, "assistant", response)
-                await db.commit()
-
             # Deliver the response as SSE token events.
             chunk = 40
             for i in range(0, len(response), chunk):
