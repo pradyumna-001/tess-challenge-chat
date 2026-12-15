@@ -1,0 +1,9 @@
+[deploy]
+healthcheckPath = "/health"
+healthcheckTimeout = 30000
+restartPolicyType = "on_failure"
+restartPolicyMaxRetries = 10
+
+[build]
+builder = "dockerfile"
+dockerfilePath = "Dockerfile"
