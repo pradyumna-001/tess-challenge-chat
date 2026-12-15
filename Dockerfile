@@ -1,4 +1,13 @@
 # syntax=docker/dockerfile:1
+# Frontend build stage — produces frontend/dist/ inside the image.
+FROM node:20-alpine AS frontend-builder
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json* ./
+RUN npm install
+COPY frontend/ .
+RUN npm run build
+
+# Python builder stage — installs dependencies into a virtualenv.
 FROM python:3.11-slim AS builder
 
 WORKDIR /app
@@ -33,6 +42,8 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
 COPY --from=builder $VIRTUAL_ENV $VIRTUAL_ENV
+# Frontend SPA build served by FastAPI (single-container, ADR 026)
+COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 COPY . .
 

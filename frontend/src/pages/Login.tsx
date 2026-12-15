@@ -17,7 +17,7 @@ export default function Login() {
     const password = formData.get("password") as string;
 
     try {
-      const response = await apiClient("/auth/login", {
+      const response = await apiClient("/api/auth/login", {
         method: "POST",
         body: jsonBody({ email, password }),
       });
