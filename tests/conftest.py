@@ -53,19 +53,32 @@ _test_session_factory = None
 
 
 def _run_alembic_upgrade(database_url: str) -> None:
-    """Run ``alembic upgrade head`` against the given sync database URL."""
-    env = os.environ.copy()
-    env["DATABASE_URL"] = database_url
-    result = subprocess.run(
-        ["alembic", "upgrade", "head"],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"alembic upgrade head failed:\n{result.stdout}\n{result.stderr}"
-        )
+    """Run ``alembic upgrade head`` via the Alembic Python API.
+
+    Uses the installed alembic package (from site-packages) rather than the
+    ``alembic`` CLI, which is not on PATH on Windows. Temporarily inserts
+    site-packages at the front of sys.path so the real alembic package wins
+    over the project's local ``alembic/`` directory (which only contains
+    migration files and shadows the installed package).
+    """
+    import site
+    import sys
+
+    sp = site.getusersitepackages()
+    # Always insert site-packages at position 0 so the real alembic package
+    # wins over the project's local alembic/ directory (which only contains
+    # migration files and shadows the installed package).
+    sys.path.insert(0, sp)
+
+    try:
+        from alembic.config import Config
+        from alembic import command
+
+        config = Config("alembic.ini")
+        config.set_main_option("sqlalchemy.url", database_url)
+        command.upgrade(config, "head")
+    finally:
+        sys.path.remove(sp)
 
 
 @pytest.fixture(scope="session")
@@ -88,17 +101,20 @@ def postgres_container() -> str:
     #   postgresql+psycopg2://test:test@localhost:PORT/test
     sync_url = _postgres_container.get_connection_url()
 
-    # Async URL for SQLAlchemy asyncpg engine.
+    # Async URL for SQLAlchemy asyncpg engine AND Alembic (env.py wraps in
+    # AsyncEngine, which requires an async driver).
     async_url = sync_url.replace("postgresql+psycopg2://", "postgresql+asyncpg://")
-    # Sync URL for Alembic (psycopg driver).
-    alembic_url = sync_url.replace("postgresql+psycopg2://", "postgresql+psycopg://")
+    alembic_url = async_url
 
     # Point settings at the test DB.
     settings.DATABASE_URL = async_url
     settings.MIGRATION_DATABASE_URL = alembic_url
 
     # Create async engine + sessionmaker for tests.
-    _test_engine = create_async_engine(async_url, echo=False, pool_pre_ping=True)
+    # Use NullPool to avoid connection pooling issues between tests on Windows.
+    from sqlalchemy.pool import NullPool
+
+    _test_engine = create_async_engine(async_url, echo=False, poolclass=NullPool)
     _test_session_factory = async_sessionmaker(
         bind=_test_engine, class_=AsyncSession, expire_on_commit=False
     )
@@ -112,7 +128,12 @@ def postgres_container() -> str:
     if _test_engine:
         import asyncio
 
-        asyncio.get_event_loop().run_until_complete(_test_engine.dispose())
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        loop.run_until_complete(_test_engine.dispose())
     if _postgres_container:
         _postgres_container.stop()
 
@@ -165,16 +186,22 @@ def client(db_session) -> TestClient:
 
 @pytest.fixture
 async def test_user(db_session) -> User:
-    """Create and persist a test user in the test DB."""
+    """Create a test user in the test DB with unique email per test.
+
+    The ``db_session`` fixture rolls back the transaction after each test,
+    but we also use a unique email to be extra safe.
+    """
+    import uuid
     from app.core.security import hash_password
 
+    unique_email = f"test-user-{uuid.uuid4().hex[:8]}@example.com"
     user = User(
-        email="test-user@example.com",
+        email=unique_email,
         password_hash=hash_password("test-password"),
         is_active=True,
     )
     db_session.add(user)
-    await db_session.commit()
+    await db_session.flush()
     await db_session.refresh(user)
     return user
 
