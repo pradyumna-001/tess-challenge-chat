@@ -1,8 +1,28 @@
 # Trilha
 
-**Public link:** https://trilha-demo.example.com (replace with real link after deploy)
+**Public link:** https://trilha-demo.example.com (placeholder — will be deployed on Railway Hobby; update after deploy)
 
 Chat with agents, compacted memory, and full audit. Tess technical challenge — delivery 16/12/2026.
+
+---
+
+## Implementation Status
+
+| Area | Status | Evidence |
+|---|---|---|
+| Architecture decisions | ✅ Complete | 31 ADRs in `docs/adr/` |
+| Project scaffolding | ⬜ Planned | M2-01 issue |
+| Database schema | ⬜ Planned | M2-02 issue (14 tables via Alembic) |
+| Auth (JWT + bcrypt) | ⬜ Planned | M2-03 issue |
+| Streaming chat | ⬜ Planned | M2-04 issue |
+| Initial deploy | ⬜ Planned | M2-05 issue (Railway Hobby) |
+| Tools (search/scrape/deterministic) | ⬜ Planned | M3-01 to M3-04 issues |
+| Vision / PDF / Sharing | ⬜ Planned | M4-01 to M4-03 issues |
+| Compaction / Credits / Audit | ⬜ Planned | M4-04 to M4-06 issues |
+| Frontend (SPA + TanStack Query) | ⬜ Planned | M2-06, M2-07, M3-04, M4-07 issues |
+| Stranger test / README / Video | ⬜ Planned | M5 issues |
+| Final delivery | ⬜ Planned | M6 issue |
+
 
 ---
 
@@ -119,6 +139,7 @@ Run evals: `pytest tests/eval/` (create as implementation progresses)
 | External connectors (Google Drive, Gmail) | Cut if deadline threatened (CLAUDE.md cut rule 3) |
 | Unit converter (Tier 2 tool) | Optional; add if time permits |
 | Paid LangSmith tracing | Free tier; disable if quota exceeded |
+| Redis/Celery | Cuttable if M2 slips — SSE can run without Celery background jobs |
 
 ---
 
@@ -143,14 +164,16 @@ cd frontend && npm install && npm run dev  # port 5173
 ```
 
 **Required environment variables (no real secrets):**
-- `DATABASE_URL` — PostgreSQL async DSN
+- `DATABASE_URL` — PostgreSQL async DSN (local) / Railway managed Postgres (deploy)
 - `NVIDIA_API_KEY` — NVIDIA NIM (do not commit)
 - `NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1`
 - `NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b`
 - `NVIDIA_FALLBACK_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`
 - `SECRET_KEY` — JWT signing (do not commit)
-- `REDIS_URL` — for Celery + SSE
+- `REDIS_URL` — Redis URL (local) / Railway managed Redis (deploy)
 - `TAVILY_API_KEY` — web search/scrape (do not commit)
+- `RAILWAY_TOKEN` — Railway deploy token (do not commit)
+
 
 ---
 

@@ -27,9 +27,13 @@ Tiered toolkit — small native core first, MCP as differential last:
 
 **Tier 4 — MCP extras (differential, one success + one denial):**
 - MCP client with persisted tool registry and allowlist
-- `mcp_time_now`, `mcp_calculator` — allowed
-- `mcp_filesystem_readonly` — allowed only inside sandbox; deny .., absolute paths outside, secrets
-- `mcp_audit_lookup` — allowed only for current user's conversation; other conversation denied
+- **MCP Gate 1 (Discovery)**: List available servers/tools via Streamable HTTP `GET /tools` — only registered servers respond
+- **MCP Gate 2 (Allowlist)**: Tool must be in enabled allowlist before invocation; unknown tools denied with `tool_call_failed` audit
+- **MCP Gate 3 (Permission)**: Tool must match `permission_scope` for current user/conversation; cross-conversation or cross-user denied
+- **MCP Gate 4 (Transport)**: All MCP calls via Streamable HTTP `POST /message` with JSON-RPC; stdio transport not permitted
+- `mcp_time_now`, `mcp_calculator` — allowed through all 4 gates
+- `mcp_filesystem_readonly` — allowed only inside sandbox; deny .., absolute paths outside, secrets (Gate 3 enforcement)
+- `mcp_audit_lookup` — allowed only for current user's conversation; other conversation denied (Gate 3 enforcement)
 - MCP registry fields: server_id, tool_name, schema_hash, enabled, permission_scope, cost_model, last_health_check, last_error
 - MCP output is untrusted evidence — enters prompt only inside delimited evidence envelope with source = MCP server/tool
 
@@ -84,12 +88,16 @@ Tiered toolkit — small native core first, MCP as differential last:
 - [ ] `image_analyze`: describes only visible content; cost recorded
 - [ ] `conversation_search`: same-user/same-conversation scoped; no cross-user leakage
 - [ ] MCP registry persisted: server_id, tool_name, schema_hash, enabled, permission_scope, cost_model, last_health_check, last_error
+- [ ] MCP Gate 1 (Discovery): `GET /tools` via Streamable HTTP — only registered servers respond
+- [ ] MCP Gate 2 (Allowlist): unknown tools denied with `tool_call_failed` audit
+- [ ] MCP Gate 3 (Permission): cross-conversation/cross-user denied
+- [ ] MCP Gate 4 (Transport): Streamable HTTP `POST /message` JSON-RPC; stdio not permitted
 - [ ] MCP: one allowed call + one denied call + both audited
 - [ ] All tool outputs treated as untrusted evidence (delimited envelope with source)
 - [ ] Tool audit events: `tool_call_started`, `tool_call_succeeded`, `tool_call_failed`
 
 ## Notes
-- **Cut if short on time**: cut Tier 5 connectors first; then Tier 4 MCP; then Tier 3 optional tools; keep Tier 1 + calculator + datetime
+- **Cut if short on time**: cut Tier 5 connectors first; then Tier 4 MCP (simplify gating to Gate 1 + 2 only if needed); then Tier 3 optional tools; keep Tier 1 + calculator + datetime
 - **Never cut**: Tier 1 (web_search + web_scrape) with contract, timeout, citation, fallback
 - **Related**: ADR 004 (agent graph orchestrates tools), ADR 006 (tool contract), ADR 008 (credit ledger), ADR 014 (audit), ADR 017 (documents), ADR 018 (deploy)
 

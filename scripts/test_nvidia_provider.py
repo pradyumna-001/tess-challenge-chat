@@ -51,7 +51,7 @@ if not NVIDIA_API_KEY:
 # Mask any accidental key echo
 print(f"Base URL: {NVIDIA_BASE_URL}")
 print(f"Probe model: {PROBE_MODEL}")
-print(f"API key present: {bool(NVIDIA_API_KEY)} (prefix {NVIDIA_API_KEY[:8]}...)")
+print(f"API key present: {bool(NVIDIA_API_KEY)}")
 print()
 
 from openai import (

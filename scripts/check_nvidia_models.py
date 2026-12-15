@@ -40,7 +40,7 @@ if not NVIDIA_API_KEY:
     sys.exit(1)
 
 print(f"Base URL: {NVIDIA_BASE_URL}")
-print(f"API key present: {bool(NVIDIA_API_KEY)} (prefix {NVIDIA_API_KEY[:8]}...)")
+print(f"API key present: {bool(NVIDIA_API_KEY)}")
 print()
 
 import httpx

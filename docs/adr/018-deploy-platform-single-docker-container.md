@@ -1,70 +1,87 @@
-# ADR 018: Deploy Platform — Single Docker Container
+# ADR 018: Deploy Platform — Single Docker Container on Railway Hobby
 
 ## Status
-Accepted (2026-12-14)
+Accepted (2026-12-15)
 
 ## Context
 Tess challenge requires: application deployed in a cloud and accessible by a public link; link works in anonymous window/conta nova; health check or homepage proving service is alive; link stays up for evaluation window (max 1 week post-delivery); stack free.
 
-Deploy options:
-1. **Render free tier + Vercel free tier** — two services, backend spins down after inactivity, cold start ~30s; CORS between services
-2. **Railway** — single platform, easy deploy, but not truly free after trial
-3. **Single Docker container** — one service, FastAPI serves backend API + static frontend, simplest deploy, no cost, no CORS between services
+The stack decision (ADR 001) chose a single Docker container. The remaining question is **which cloud host** runs that container, and where Postgres/Redis live.
+
+Deploy host options:
+1. **Railway Hobby** — Docker support, easy deploy, managed Postgres/Redis add-ons, public URL; Hobby tier avoids Free-plan sleep/credit exhaustion during Pedro's evaluation window
+2. **Render paid** — Docker support, managed Postgres, public URL; fallback if Railway Hobby hits limits during eval
+3. **Fly.io** — Docker support, free tier; more complex config, free tier limits
+4. **Google Cloud Run** — Docker-native, free tier (2M requests/month); more complex setup, need GCP account
 
 ## Decision
-Use **single Docker container** running FastAPI (backend API + static React frontend build), deployed to a free cloud tier with a public link.
+Use **single Docker container** on **Railway Hobby** as the deploy host, with **Render paid** as fallback.
 
-- **Backend**: FastAPI serves API routes + static files from React build
-- **Frontend**: React TypeScript built to static assets, served by FastAPI
-- **Database**: PostgreSQL (separate service or same container — see ADR 019)
-- **Health check**: `GET /health` running `SELECT 1` against DB (finAgent pattern)
-- **Secrets**: env vars, never committed; `.env.example` checked in (finAgent pattern)
+- **Deploy host**: Railway Hobby — single Docker container, public URL, managed Postgres/Redis add-ons
+- **Fallback host**: Render paid — if Railway Hobby hits limits during evaluator traffic
+- **Database**: Railway managed PostgreSQL add-on (separate service from container)
+- **Cache/queue**: Railway managed Redis add-on (Celery + SSE)
+- **Frontend**: React TypeScript built to static assets, served by FastAPI in the same container
+- **Health check**: `GET /health` running `SELECT 1` against DB + Redis + NVIDIA NIM + tool endpoints (ADR 030 deep check)
+- **Secrets**: env vars via Railway dashboard, never committed; `.env.example` checked in (finAgent pattern)
 
 ## Rationale
 - **Source**: CLAUDE.md §8 (deploy público, link funciona em janela anônima; health check); AI Engineering cap. 10 (architecture, observability, deploy); Designing ML Systems cap. 7 (deployment, prediction service); SRE Workbook (SLOs, health checks)
-- Single container = one deploy target, no CORS between services, no cold start from spinning down
-- Matches finAgent deploy pattern (Dockerfile, docker-compose, /health with SELECT 1) but simplified to one container
-- Zero cost — fits "stack free" requirement
+- **Railway Hobby** avoids Free-plan sleep and credit exhaustion — critical for the stranger test where Pedro may test over an extended period
+- **Managed Postgres/Redis** via Railway add-ons — no separate VM to manage, backups handled
+- **Single container** = one deploy target, no CORS between services
+- **Render paid** fallback — if Railway Hobby rate limits or exhausts during evaluator traffic, swap deploy target without code change
+- Matches finAgent deploy pattern (Dockerfile, docker-compose, `/health` with `SELECT 1`) but simplified to one container on Railway
 
 ## Consequences
 
 ### Positive
-- Simplest deploy: `docker build` + `docker run` (or `docker-compose up`)
-- No CORS issues between frontend and backend
-- Single health check endpoint proves service + DB alive
-- No cost
+- Hobby tier avoids sleep/credit exhaustion during evaluation window
+- Managed Postgres/Redis — no separate VM, backups handled by Railway
+- Public URL provided by Railway — no custom domain setup
+- Single container deploy — `docker build` + `docker push` to Railway
+- No CORS between frontend and backend (same container)
 
 ### Negative
-- Single point of failure (acceptable for evaluation window)
-- Frontend and backend coupled in one deploy (acceptable for this challenge)
-- Need to serve static files from FastAPI (minor config)
+- Railway Hobby is paid (~$5/month) — small cost but within "stack free" spirit for eval window
+- Vendor lock-in to Railway for hosting — mitigated by Docker container portability
+- Render paid fallback adds cost if needed
 
 ## Options Considered
 
-### Option A: Render free + Vercel free
-**Pros**: Separate concerns, familiar platforms  
-**Cons**: Render spins down (cold start), two services, CORS, two repos to sync
+### Option A: Railway Hobby (Chosen)
+**Pros**: Docker support, managed Postgres/Redis, easy deploy, no sleep/cold start, public URL  
+**Cons**: Paid (~$5/month), vendor lock-in
 
-### Option B: Railway
-**Pros**: Single platform, easy  
-**Cons**: Not truly free after trial period
+### Option B: Render paid (fallback)
+**Pros**: Docker support, managed Postgres, public URL  
+**Cons**: Paid, fallback only if Railway fails
 
-### Option C: Single Docker container (Chosen)
-**Pros**: Simplest, no cost, no CORS, one deploy target  
-**Cons**: Single point of failure (acceptable for 1-week evaluation window)
+### Option C: Fly.io
+**Pros**: Docker support, free tier  
+**Cons**: More complex config, free tier limits
+
+### Option D: Google Cloud Run
+**Pros**: Docker-native, generous free tier  
+**Cons**: More complex setup, need GCP account
 
 ## Compliance
 - [ ] Dockerfile at repo root building FastAPI + React static
-- [ ] `GET /health` returns `{"status":"ok","db":"ok"}` or 503 on failure
-- [ ] Health check runs `SELECT 1` against database (finAgent pattern)
+- [ ] `docker-compose.yml` for local development (PostgreSQL + Redis + app)
+- [ ] Railway Hobby as deploy host with public URL
+- [ ] Railway managed PostgreSQL add-on for DB
+- [ ] Railway managed Redis add-on for Celery + SSE
+- [ ] `GET /health` returns `{"status":"ok","db":"ok","redis":"ok","llm":"ok","tools":"ok"}` or 503 on failure
+- [ ] Health check runs deep dependency checks (ADR 030)
 - [ ] Public link works in anonymous window (stranger test)
-- [ ] Secrets as env vars, never in repo
+- [ ] Secrets as env vars in Railway dashboard, never in repo
 - [ ] `.env.example` checked in with placeholder values
 
 ## Notes
-- **Cut if short on time**: deploy to any free tier that accepts Docker; keep /health and public link
-- **Never cut**: public link, health check, anonymous window access
-- **Related**: ADR 001 (stack), ADR 003 (auth), ADR 019 (database specifics)
+- **Cut if short on time**: deploy to any Docker-capable host; keep /health and public link
+- **Never cut**: public link, health check, anonymous window access, deep dependency check
+- **Deploy host fallback**: Render paid if Railway Hobby hits limits during eval
+- **Related**: ADR 001 (stack), ADR 003 (auth), ADR 019 (database), ADR 028 (rate limiting), ADR 030 (health check)
 
 ## References
 - CLAUDE.md §8 (Marcos e gatilhos de corte — deploy público)
