@@ -23,7 +23,7 @@ def upgrade() -> None:
         "credit_accounts",
         sa.Column("id", sa.String(), primary_key=True, nullable=False),
         sa.Column("user_id", sa.String(), sa.ForeignKey("users.id", ondelete="CASCADE"),
-                  nullable=False, unique=True, index=True),
+                  nullable=False),
         sa.Column("balance_cents", sa.BigInteger(), nullable=False, server_default=sa.text("0")),
         sa.Column("cap_cents", sa.BigInteger(), nullable=False),  # general credit/token cap
         sa.Column("currency", sa.String(length=8), server_default=sa.text("'USD'"), nullable=False),
@@ -45,7 +45,7 @@ def upgrade() -> None:
                   sa.ForeignKey("users.id", ondelete="CASCADE"),
                   nullable=False, index=True),
         sa.Column("token", sa.String(length=128), nullable=False, unique=True),  # public share token
-        sa.Column("token_hash", sa.String(length=128), nullable=False, unique=True, index=True),  # hashed token for lookup
+        sa.Column("token_hash", sa.String(length=128), nullable=False),  # hashed token for lookup
         sa.Column("is_revoked", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("revoked_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True),
@@ -53,7 +53,7 @@ def upgrade() -> None:
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),  # optional expiry (max 1 week per e-mail)
     )
     op.create_index("ix_shares_id", "shares", ["id"], unique=False)
-    op.create_index("ix_shares_token_hash", "shares", ["token_hash"], unique=False)
+    op.create_index("ix_shares_token_hash", "shares", ["token_hash"], unique=True)
     op.create_index("ix_shares_conversation_id", "shares", ["conversation_id"], unique=False)
 
 

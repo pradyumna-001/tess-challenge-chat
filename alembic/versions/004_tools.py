@@ -22,7 +22,7 @@ def upgrade() -> None:
     op.create_table(
         "tool_definitions",
         sa.Column("id", sa.String(), primary_key=True, nullable=False),
-        sa.Column("name", sa.String(length=128), nullable=False, unique=True),
+        sa.Column("name", sa.String(length=128), nullable=False),
         sa.Column("description", sa.Text(), nullable=True),
         sa.Column("input_schema", sa.JSON(), nullable=False),  # JSON Schema for tool input
         sa.Column("is_enabled", sa.Boolean(), server_default=sa.text("true"), nullable=False),
