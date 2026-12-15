@@ -26,24 +26,16 @@ target_metadata = None
 
 
 def get_database_url() -> str:
-    """Resolve the database URL from Alembic -x option or environment.
+    """Resolve the database URL from environment or .ini.
 
     Priority:
-      1. Alembic -x database_url=... (command line override)
-      2. DATABASE_URL environment variable
-      3. .ini placeholder value (used only when nothing else is set)
+      1. DATABASE_URL environment variable (e.g. from docker-compose)
+      2. .ini sqlalchemy.url value (placeholder or -x override)
     """
     import os
 
-    # Check for -x database_url=... passed on the command line
-    cmd_url = config.get_main_option("sqlalchemy.url")
+    # Environment variable takes precedence (set by docker-compose / CI)
     env_url = os.getenv("DATABASE_URL")
-
-    # Command-line -x override takes precedence
-    if cmd_url:
-        return cmd_url
-
-    # Environment variable takes precedence over .ini placeholder
     if env_url:
         return env_url
 
