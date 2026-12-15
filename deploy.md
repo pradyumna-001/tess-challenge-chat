@@ -19,7 +19,7 @@ https://tess-challenge-chat-production.up.railway.app
 │  │ LangGraph    │  │ append-only  │  │ pub/sub      │    │
 │  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘    │
 │         │                 │                 │             │
-│  health: /health ─────────┘                 │             │
+│  health: /api/health ─────────┘                 │             │
 │                                             │             │
 │  Public URL: up.railway.app                 │             │
 └─────────────────────────────────────────────────────────────┘
@@ -32,7 +32,7 @@ https://tess-challenge-chat-production.up.railway.app
 | File | Purpose |
 |------|---------|
 | `Dockerfile` | Multi-stage build; runs `alembic upgrade head && uvicorn` on start |
-| `railway.toml` | Docker builder, `/health` path, restart policy `on_failure` (max 10 retries) |
+| `railway.toml` | Docker builder, `/api/health` path, restart policy `on_failure` (max 10 retries) |
 | `.env.example` | Placeholder env vars checked into repo (no real secrets) |
 | `.env` | Local-only, gitignored |
 
@@ -63,7 +63,7 @@ https://tess-challenge-chat-production.up.railway.app
 
 ## Health check
 
-`GET /health` performs a deep dependency check:
+`GET /api/health` performs a deep dependency check:
 
 - **PostgreSQL** — `SELECT 1`
 - **Redis** — `PING`
@@ -77,7 +77,7 @@ Returns **HTTP 200** when all dependencies are ok, **HTTP 503** when any is unhe
 1. Code is pushed to `main`
 2. Railway auto-deploys via Docker build from `Dockerfile`
 3. Container starts: `alembic upgrade head` (creates tables) → `uvicorn` (serves app)
-4. `railway.toml` configures `/health` as the health check path
+4. `railway.toml` configures `/api/health` as the health check path
 5. Railway provides public URL on `up.railway.app`
 
 ## Migrations
@@ -107,7 +107,7 @@ Seven migrations create all 14 tables:
 ## Verification checklist
 
 - [ ] Public link opens in anonymous/incognito window
-- [ ] `GET /health` returns HTTP 200 with all dependencies `ok`
+- [ ] `GET /api/health` returns HTTP 200 with all dependencies `ok`
 - [ ] Docker HEALTHCHECK passes (container stays RUNNING, not crash-looping)
 - [ ] Alembic migrations ran on startup (visible in deploy logs)
 - [ ] No secrets in repo, README, or logs
