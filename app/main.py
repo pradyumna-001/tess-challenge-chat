@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
+from app.api.routes.conversations import router as conversations_router
 from app.api.routes.health import router as health_router
 from app.db.models import AuditEvent
 from app.db.session import AsyncSessionLocal
@@ -38,6 +39,7 @@ app.add_middleware(
 # can be served from the same origin without collision.
 app.include_router(auth_router, prefix="/api")
 app.include_router(chat_router, prefix="/api")
+app.include_router(conversations_router, prefix="/api")
 app.include_router(health_router, prefix="/api")
 
 # Serve frontend static assets (JS/CSS from Vite build).
