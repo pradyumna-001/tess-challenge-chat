@@ -24,10 +24,10 @@ def upgrade() -> None:
         sa.Column("id", sa.String(), primary_key=True, nullable=False),
         sa.Column("conversation_id", sa.String(),
                   sa.ForeignKey("conversations.id", ondelete="CASCADE"),
-                  nullable=False, index=True),
+                  nullable=False),
         sa.Column("user_id", sa.String(),
                   sa.ForeignKey("users.id", ondelete="CASCADE"),
-                  nullable=False, index=True),
+                  nullable=False),
         sa.Column("filename", sa.String(length=255), nullable=False),
         sa.Column("content_type", sa.String(length=100), nullable=False),  # application/pdf | image/* | text/*
         sa.Column("size_bytes", sa.BigInteger(), nullable=False),
@@ -49,7 +49,7 @@ def upgrade() -> None:
         sa.Column("id", sa.String(), primary_key=True, nullable=False),
         sa.Column("document_id", sa.String(),
                   sa.ForeignKey("documents.id", ondelete="CASCADE"),
-                  nullable=False, index=True),
+                  nullable=False),
         sa.Column("page_number", sa.Integer(), nullable=False),
         sa.Column("text_content", sa.Text(), nullable=True),
         sa.Column("embedding", sa.JSON(), nullable=True),  # stored vector for retrieval (optional)

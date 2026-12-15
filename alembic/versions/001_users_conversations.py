@@ -37,7 +37,7 @@ def upgrade() -> None:
         "conversations",
         sa.Column("id", sa.String(), primary_key=True, nullable=False),
         sa.Column("user_id", sa.String(), sa.ForeignKey("users.id", ondelete="CASCADE"),
-                  nullable=False, index=True),
+                  nullable=False),
         sa.Column("title", sa.String(length=255), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True),
                   server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),

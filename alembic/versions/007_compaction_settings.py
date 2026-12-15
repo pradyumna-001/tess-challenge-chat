@@ -35,7 +35,7 @@ def upgrade() -> None:
         sa.Column("id", sa.String(), primary_key=True, nullable=False),
         sa.Column("conversation_id", sa.String(),
                   sa.ForeignKey("conversations.id", ondelete="CASCADE"),
-                  nullable=False, index=True),
+                  nullable=False),
         sa.Column("snapshot_number", sa.Integer(), nullable=False),  # 1st compaction, 2nd compaction, ...
         sa.Column("compacted_summary", sa.Text(), nullable=True),  # preserve critical facts verbatim
         sa.Column("tokens_before", sa.BigInteger(), nullable=False),

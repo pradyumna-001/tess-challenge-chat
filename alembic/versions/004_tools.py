@@ -40,7 +40,7 @@ def upgrade() -> None:
         sa.Column("id", sa.String(), primary_key=True, nullable=False),
         sa.Column("conversation_id", sa.String(),
                   sa.ForeignKey("conversations.id", ondelete="CASCADE"),
-                  nullable=False, index=True),
+                  nullable=False),
         sa.Column("message_id", sa.String(),
                   sa.ForeignKey("messages.id", ondelete="CASCADE"),
                   nullable=True, index=True),

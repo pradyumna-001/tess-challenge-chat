@@ -24,7 +24,7 @@ def upgrade() -> None:
         sa.Column("id", sa.String(), primary_key=True, nullable=False),
         sa.Column("conversation_id", sa.String(),
                   sa.ForeignKey("conversations.id", ondelete="CASCADE"),
-                  nullable=False, index=True),
+                  nullable=False),
         sa.Column("role", sa.String(length=32), nullable=False),  # user | assistant | system | tool
         sa.Column("order_number", sa.BigInteger(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True),

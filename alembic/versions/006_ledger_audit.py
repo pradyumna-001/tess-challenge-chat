@@ -43,10 +43,10 @@ def upgrade() -> None:
     op.create_table(
         "audit_events",
         sa.Column("id", sa.String(), primary_key=True, nullable=False),
-        sa.Column("event_name", sa.String(length=64), nullable=False, index=True),  # fixed taxonomy
+        sa.Column("event_name", sa.String(length=64), nullable=False),
         sa.Column("user_id", sa.String(), nullable=True, index=True),
-        sa.Column("conversation_id", sa.String(), nullable=True, index=True),
-        sa.Column("correlation_id", sa.String(length=128), nullable=False, index=True),  # flow reconstruction
+        sa.Column("conversation_id", sa.String(), nullable=True),
+        sa.Column("correlation_id", sa.String(length=128), nullable=False),
         sa.Column("status", sa.String(length=32), nullable=False),  # ok | error | blocked | degraded
         sa.Column("model", sa.String(length=128), nullable=True),
         sa.Column("tool_name", sa.String(length=128), nullable=True),
