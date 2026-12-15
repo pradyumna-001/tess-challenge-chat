@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
+from app.api.routes.health import router as health_router
 
 app = FastAPI(title="Trilha", version="0.1.0")
 
@@ -25,6 +26,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(chat_router)
+app.include_router(health_router)
 
 
 @app.middleware("http")
@@ -42,9 +44,3 @@ async def correlation_id_middleware(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Correlation-ID"] = correlation_id
     return response
-
-
-@app.get("/health", tags=["health"])
-async def health():
-    """Liveness probe. Deep dependency check is added in M2-05."""
-    return {"status": "ok"}
