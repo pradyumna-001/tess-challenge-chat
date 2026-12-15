@@ -140,7 +140,7 @@ def test_me_with_valid_token_returns_user(client):
 
 
 def test_me_without_token_returns_401(client):
-    resp = client.get("/auth/me")
+    resp = client.get("/api/auth/me")
     assert resp.status_code == 401
 
 
