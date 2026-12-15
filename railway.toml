@@ -1,5 +1,5 @@
 [deploy]
-healthcheckPath = "/health"
+healthcheckPath = "/api/health"
 healthcheckTimeout = 30000
 restartPolicyType = "on_failure"
 restartPolicyMaxRetries = 10
