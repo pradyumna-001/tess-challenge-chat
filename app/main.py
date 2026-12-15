@@ -10,7 +10,8 @@ frontend SPA routes served from `frontend/dist/`.
 """
 
 import os
-from fastapi import FastAPI, Request, HTTPException
+
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
