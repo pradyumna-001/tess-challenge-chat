@@ -231,11 +231,13 @@ export async function createConversation(title?: string): Promise<ConversationCr
  */
 export async function* streamChat(
   conversationId: string,
-  content: string
+  content: string,
+  { signal }: { signal?: AbortSignal } = {}
 ): AsyncGenerator<SSEEvent> {
   const response = await apiClient(`/api/chat/${conversationId}/message`, {
     method: "POST",
     body: jsonBody({ content }),
+    signal,
   });
 
   if (!response.ok) {
