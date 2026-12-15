@@ -120,7 +120,7 @@ function tryParseJSON(value: string): unknown {
  * Parse a `text/event-stream` response incrementally, yielding each complete
  * SSE frame as it arrives. Handles frames split across chunks by buffering.
  */
-async function* parseSSEStream(
+export async function* parseSSEStream(
   response: Response
 ): AsyncGenerator<SSEEvent> {
   if (!response.body) {
