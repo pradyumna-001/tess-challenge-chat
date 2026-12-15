@@ -31,9 +31,9 @@ async def seed() -> None:
             user = User(email=email, password_hash=hash_password(password))
             session.add(user)
             await session.flush()
-            print(f"seed: created user {email}")
+            print("seed: created user")
         else:
-            print(f"seed: user {email} already exists")
+            print("seed: user already exists")
 
         result = await session.execute(
             select(CreditAccount).where(CreditAccount.user_id == user.id)

@@ -4,25 +4,38 @@ Per ADR 003: JWT (HS256) + bcrypt, 30-minute expiry, `auth_login` audit event.
 No secrets/PII in logs or audit.
 """
 
-from datetime import datetime, timezone
-
+import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_manager
 from app.core.config import settings
-from app.core.security import create_access_token, decode_access_token, verify_password
+from app.core.security import create_access_token, verify_password
 from app.db.models import AuditEvent, User
 from app.db.session import get_db
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+class LoginCredentials(BaseModel):
+    email: str
+    password: str
+
+
+# Fixed dummy bcrypt hash so bcrypt always runs (~100 ms) regardless of
+# whether the email exists, preventing user-enumeration timing side channels.
+# Generated once at import; never matches a real user's password.
+_DUMMY_PASSWORD_HASH = bcrypt.hashpw(
+    b"__trilha_dummy_password__", bcrypt.gensalt()
+).decode("utf-8")
+
+
 @router.post("/login")
 async def login(
     request: Request,
-    credentials: dict[str, str],
+    credentials: LoginCredentials,
     db: AsyncSession = Depends(get_db),
 ):
     """Authenticate with email + password. Returns access_token + user.
@@ -30,20 +43,24 @@ async def login(
     Body: { "email": "...", "password": "..." }
     On failure returns 401 without revealing whether the email exists.
     """
-    email = (credentials.get("email") or "").strip().lower()
-    password = credentials.get("password") or ""
+    email = (credentials.email or "").strip().lower()
+    password = credentials.password or ""
     correlation_id = getattr(request.state, "correlation_id", None)
 
-    # Look up user; on miss we still run bcrypt against a dummy hash so the
-    # timing profile does not leak whether the email exists.
-    user = None
-    if email:
-        result = await db.execute(select(User).where(User.email == email))
-        user = result.scalar_one_or_none()
+    # Look up user.
+    result = (
+        await db.execute(select(User).where(User.email == email))
+        if email
+        else None
+    )
+    user = result.scalar_one_or_none() if result is not None else None
 
-    password_ok = False
+    # Always run bcrypt (~100 ms) so timing does not leak whether the email
+    # exists: real hash when the user exists, fixed dummy hash when missing.
     if user is not None:
         password_ok = verify_password(password, user.password_hash)
+    else:
+        password_ok = verify_password(password, _DUMMY_PASSWORD_HASH)
 
     if not password_ok or user is None or not user.is_active:
         # Failed login — audited, no PII, generic message.
