@@ -2,8 +2,8 @@
 
 Provides:
 
-- ``postgres_container`` — session-scoped testcontainers PostgreSQL
-  (started lazily only when a test requests ``db_session``).
+- ``postgres_container`` — session-scoped PostgreSQL (testcontainers locally,
+  GitHub Actions service container on CI).
 - Alembic migrations run once on the test DB before tests run.
 - ``db_session`` — function-scoped async SQLAlchemy session; every test
   runs in a transaction that is rolled back afterwards, keeping tests
@@ -33,7 +33,12 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from testcontainers.community.postgres import PostgresContainer
+
+# Import testcontainers only when needed (not on CI)
+try:
+    from testcontainers.community.postgres import PostgresContainer
+except ImportError:
+    PostgresContainer = None
 
 from app.main import app
 from app.api.deps import get_current_manager
@@ -44,10 +49,10 @@ from app.db.models import Base, User
 
 
 # ---------------------------------------------------------------------------
-# Session-scoped test database (testcontainers[postgres])
+# Session-scoped test database (testcontainers locally, GitHub Actions service on CI)
 # ---------------------------------------------------------------------------
 
-_postgres_container: PostgresContainer | None = None
+_postgres_container: "PostgresContainer | None" = None
 _test_engine = None
 _test_session_factory = None
 
@@ -90,37 +95,71 @@ def _run_alembic_upgrade(database_url: str) -> None:
                 sys.path.remove(sp)
 
 
+def _is_ci() -> bool:
+    """Detect if running in GitHub Actions CI."""
+    return os.getenv("CI") == "true" or os.getenv("GITHUB_ACTIONS") == "true"
+
+
+def _get_ci_database_url() -> tuple[str, str]:
+    """Get database URLs from CI environment (GitHub Actions service containers).
+
+    Returns (async_url, alembic_url) for the GitHub Actions postgres service.
+    """
+    # CI workflow sets these to the service container URLs
+    database_url = os.getenv("DATABASE_URL")
+    migration_database_url = os.getenv("MIGRATION_DATABASE_URL")
+
+    if not database_url:
+        raise RuntimeError("DATABASE_URL not set in CI environment")
+
+    # If MIGRATION_DATABASE_URL not set, derive it from DATABASE_URL
+    if not migration_database_url:
+        migration_database_url = database_url.replace("postgresql+asyncpg://", "postgresql+psycopg://")
+
+    return database_url, migration_database_url
+
+
 @pytest.fixture(scope="session")
 def postgres_container() -> str:
-    """Start a testcontainers PostgreSQL container (session scope).
+    """Provide PostgreSQL DATABASE_URL for tests.
+
+    - On CI (GitHub Actions): uses the postgres service container from the workflow.
+    - Locally: starts a testcontainers PostgreSQL container.
 
     Returns the async SQLAlchemy DATABASE_URL. Runs Alembic migrations
-    once on the container DB before yielding. Docker is only started when
-    a test actually requests ``db_session`` (fixtures are lazy).
+    once on the test DB before yielding.
     """
     global _postgres_container, _test_engine, _test_session_factory
 
-    _postgres_container = PostgresContainer(
-        "postgres:15-alpine",
-        driver="psycopg2",
-    )
-    _postgres_container.start()
+    if _is_ci():
+        # CI: use GitHub Actions postgres service container
+        async_url, alembic_url = _get_ci_database_url()
+    else:
+        # Local: start testcontainers PostgreSQL
+        if PostgresContainer is None:
+            raise RuntimeError("testcontainers not installed. Install with: pip install testcontainers[postgres]")
 
-    # testcontainers returns a sync URL like:
-    #   postgresql+psycopg2://test:test@localhost:PORT/test
-    sync_url = _postgres_container.get_connection_url()
+        _postgres_container = PostgresContainer(
+            "postgres:15-alpine",
+            driver="psycopg2",
+        )
+        _postgres_container.start()
 
-    # Async URL for SQLAlchemy asyncpg engine AND Alembic (env.py wraps in
-    # AsyncEngine, which requires an async driver).
-    async_url = sync_url.replace("postgresql+psycopg2://", "postgresql+asyncpg://")
-    alembic_url = async_url
+        # testcontainers returns a sync URL like:
+        #   postgresql+psycopg2://test:test@localhost:PORT/test
+        sync_url = _postgres_container.get_connection_url()
+
+        # Async URL for SQLAlchemy asyncpg engine AND Alembic (env.py wraps in
+        # AsyncEngine, which requires an async driver).
+        async_url = sync_url.replace("postgresql+psycopg2://", "postgresql+asyncpg://")
+        alembic_url = async_url
 
     # Point settings at the test DB.
     settings.DATABASE_URL = async_url
     settings.MIGRATION_DATABASE_URL = alembic_url
 
     # Create async engine + sessionmaker for tests.
-    # Use NullPool to avoid connection pooling issues between tests on Windows.
+    # Use NullPool to avoid connection pooling issues between tests.
     from sqlalchemy.pool import NullPool
 
     _test_engine = create_async_engine(async_url, echo=False, poolclass=NullPool)
