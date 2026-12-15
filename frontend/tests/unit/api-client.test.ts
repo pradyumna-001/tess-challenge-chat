@@ -179,6 +179,39 @@ describe("streamChat", () => {
     expect((events[0].data as { message: string }).message).toBe("timeout");
   });
 
+  it("reassembles SSE frames split across multiple chunks", async () => {
+    const fullFrames =
+      "event: token\ndata: Hello world\n\n" +
+      "event: done\ndata: {\"latency_ms\": 50}\n\n";
+
+    // Feed the stream in tiny pieces to exercise the buffer across reader.read() calls.
+    // [\s\S]{1,3} matches newlines too (unlike .{1,3}), so frame terminators survive.
+    const chunks = fullFrames.match(/[\s\S]{1,3}/g) ?? [fullFrames];
+    const encoder = new TextEncoder();
+    mockFetch(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const chunk of chunks) {
+              controller.enqueue(encoder.encode(chunk));
+            }
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } }
+      )
+    );
+
+    const events: SSEEvent[] = [];
+    for await (const event of streamChat("conv-1", "oi")) {
+      events.push(event);
+    }
+
+    expect(events.map((e) => e.type)).toEqual(["token", "done"]);
+    expect(events[0].data).toBe("Hello world");
+    expect((events[1].data as { latency_ms: number }).latency_ms).toBe(50);
+  });
+
   it("throws 'unauthorized' on 401", async () => {
     mockFetch(new Response(null, { status: 401 }));
 
