@@ -75,7 +75,9 @@ async def correlation_id_middleware(request: Request, call_next):
     """
     import uuid
 
-    correlation_id = request.headers.get("X-Correlation-ID") or str(uuid.uuid4())
+    # Truncate to audit_events.correlation_id String(128) before any audit
+    # insert uses it, so a long custom header cannot overflow the column.
+    correlation_id = (request.headers.get("X-Correlation-ID") or str(uuid.uuid4()))[:128]
     request.state.correlation_id = correlation_id
     response = await call_next(request)
     response.headers["X-Correlation-ID"] = correlation_id
