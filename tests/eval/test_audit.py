@@ -138,12 +138,13 @@ async def test_audit_records_login_events(eval_client, db_session, eval_user, ev
     # Query auth_login events
     result = await db_session.execute(
         __import__("sqlalchemy", fromlist=["select"]).select(AuditEvent).where(
-            AuditEvent.event_name == "auth_login"
+            AuditEvent.event_name == "auth_login",
+            AuditEvent.user_id == str(eval_user.id),
         ).order_by(AuditEvent.created_at)
     )
     events = result.scalars().all()
 
-    # Should have at least one succeeded event
+    # Should have at least one succeeded event for this user
     succeeded_events = [e for e in events if e.status == "succeeded"]
     assert len(succeeded_events) >= 1
 
