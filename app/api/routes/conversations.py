@@ -12,13 +12,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_manager
-from app.db.models import Conversation
+from app.db.models import AuditEvent, Conversation
 from app.db.session import get_db
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
@@ -28,6 +28,49 @@ class ConversationOut(BaseModel):
     id: str
     title: str | None = None
     updated_at: datetime
+
+
+class ConversationIn(BaseModel):
+    title: str | None = None
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+async def create_conversation(
+    body: ConversationIn,
+    request: Request,
+    current_user = Depends(get_current_manager),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a new empty conversation owned by the current user.
+
+    Returns ``201`` with ``{id, title, created_at}``. Emits
+    ``conversation_created`` audit event in the same transaction so the
+    share link and history are auditable from creation. ``user_id`` is
+    taken from the JWT ``sub`` (never the request body), so one user
+    cannot create a conversation that leaks into another user's list.
+    """
+    correlation_id = getattr(request.state, "correlation_id", None)
+    conv = Conversation(user_id=str(current_user.id), title=body.title)
+    db.add(conv)
+    await db.flush()
+    await db.refresh(conv)
+
+    db.add(
+        AuditEvent(
+            event_name="conversation_created",
+            user_id=str(current_user.id),
+            conversation_id=str(conv.id),
+            correlation_id=correlation_id or "",
+            status="succeeded",
+        )
+    )
+    await db.commit()
+
+    return {
+        "id": str(conv.id),
+        "title": conv.title,
+        "created_at": conv.created_at,
+    }
 
 
 @router.get("", response_model=List[ConversationOut])
