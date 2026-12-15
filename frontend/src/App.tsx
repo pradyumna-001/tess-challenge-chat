@@ -3,6 +3,8 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getToken } from "./api/client";
 import Login from "./pages/Login";
+import ChatList from "./pages/ChatList";
+import ChatView from "./pages/ChatView";
 import ProtectedRoute from "./routes/ProtectedRoute";
 
 const queryClient = new QueryClient();
@@ -29,18 +31,16 @@ function App() {
             path="/"
             element={
               token
-                ? <Navigate to="/chat" replace={true} />
+                ? <Navigate to="/conversations" replace={true} />
                 : <Navigate to="/login" replace={true} />
             }
           />
+          <Route path="/conversations" element={<ChatList />} />
           <Route
-            path="/chat/*"
+            path="/chat/:id"
             element={
               <ProtectedRoute>
-                <div style={{ padding: "2rem" }}>
-                  <h1>Chat (placeholder)</h1>
-                  <p>SSE streaming e mensagens serão implementados em M2-07.</p>
-                </div>
+                <ChatView />
               </ProtectedRoute>
             }
           />
