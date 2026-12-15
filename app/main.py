@@ -11,10 +11,11 @@ from fastapi.middleware.cors import CORSMiddleware
 app = FastAPI(title="Trilha", version="0.1.0")
 
 # CORS — restrict to known origins in production; open for local dev/eval.
+# allow_credentials=False until auth origins are defined (M2-03).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

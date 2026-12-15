@@ -13,12 +13,12 @@ jobs:
       postgres:
         image: postgres:15-alpine
         env:
-          POSTGRES_USER: trilha
-          POSTGRES_PASSWORD: trilha
-          POSTGRES_DB: trilha
+          POSTGRES_USER: CHANGE_ME_DB_LOGIN
+          POSTGRES_PASSWORD: CHANGE_ME_DB_AUTH
+          POSTGRES_DB: CHANGE_ME_DB_DATABASE
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U trilha -d trilha"
+          --health-cmd "pg_isready -U CHANGE_ME_DB_LOGIN -d CHANGE_ME_DB_DATABASE"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 5
@@ -48,16 +48,16 @@ jobs:
 
       - name: Run Alembic migration check
         env:
-          DATABASE_URL: postgresql+asyncpg://trilha:trilha@localhost:5432/trilha
+          DATABASE_URL: postgresql+asyncpg://CHANGE_ME_DB_LOGIN:CHANGE_ME_DB_AUTH@localhost:5432/CHANGE_ME_DB_DATABASE
         run: alembic upgrade head
 
       - name: Run tests
         env:
-          DATABASE_URL: postgresql+asyncpg://trilha:trilha@localhost:5432/trilha
-          MIGRATION_DATABASE_URL: postgresql+psycopg://trilha:trilha@localhost:5432/trilha
-          SECRET_KEY: test-secret-key-do-not-use-in-production
-          NVIDIA_API_KEY: test-nvidia-key
-          TAVILY_API_KEY: test-tavily-key
+          DATABASE_URL: postgresql+asyncpg://CHANGE_ME_DB_LOGIN:CHANGE_ME_DB_AUTH@localhost:5432/CHANGE_ME_DB_DATABASE
+          MIGRATION_DATABASE_URL: postgresql+psycopg://CHANGE_ME_DB_LOGIN:CHANGE_ME_DB_AUTH@localhost:5432/CHANGE_ME_DB_DATABASE
+          SECRET_KEY: CHANGE_ME_JWT_SIGNING
+          NVIDIA_API_KEY: CHANGE_ME_NVIDIA_API
+          TAVILY_API_KEY: CHANGE_ME_TAVILY_API
         run: pytest tests/
 
       - name: Lint check

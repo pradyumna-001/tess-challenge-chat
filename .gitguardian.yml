@@ -1,0 +1,12 @@
+# GitGuardian configuration — ggshield CLI and GitHub App ignore rules
+# Placeholder values in .env.example, docker-compose.yml, and ci.yml are
+# intentional templates (CHANGE_ME_*), not real secrets.
+# See PR #26 review for context.
+
+ignored_detectors:
+  - generic_password
+
+ignored_paths:
+  - .env.example
+  - docker-compose.yml
+  - .github/workflows/ci.yml

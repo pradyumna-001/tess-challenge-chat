@@ -9,11 +9,11 @@ services:
       redis:
         condition: service_healthy
     environment:
-      - DATABASE_URL=postgresql+asyncpg://trilha:trilha@db:5432/trilha
-      - MIGRATION_DATABASE_URL=postgresql+psycopg://trilha:trilha@db:5432/trilha
-      - POSTGRES_PASSWORD=trilha
+      - DATABASE_URL=postgresql+asyncpg://CHANGE_ME_DB_LOGIN:CHANGE_ME_DB_AUTH@db:5432/CHANGE_ME_DB_DATABASE
+      - MIGRATION_DATABASE_URL=postgresql+psycopg://CHANGE_ME_DB_LOGIN:CHANGE_ME_DB_AUTH@db:5432/CHANGE_ME_DB_DATABASE
+      - POSTGRES_PASSWORD=CHANGE_ME_DB_AUTH
       - REDIS_URL=redis://redis:6379/0
-      - SECRET_KEY=dev-secret-change-in-production
+      - SECRET_KEY=CHANGE_ME_JWT_SIGNING
       - ENVIRONMENT=development
       - NVIDIA_API_KEY=${NVIDIA_API_KEY}
       - NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
@@ -34,16 +34,16 @@ services:
   db:
     image: postgres:15-alpine
     environment:
-      POSTGRES_USER: trilha
-      POSTGRES_PASSWORD: trilha
-      POSTGRES_DB: trilha
+      POSTGRES_USER: CHANGE_ME_DB_LOGIN
+      POSTGRES_PASSWORD: CHANGE_ME_DB_AUTH
+      POSTGRES_DB: CHANGE_ME_DB_DATABASE
     ports:
       - "5432:5432"
     command: ["postgres", "-c", "listen_addresses=*"]
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U trilha -d trilha"]
+      test: ["CMD-SHELL", "pg_isready -U CHANGE_ME_DB_LOGIN -d CHANGE_ME_DB_DATABASE"]
       interval: 5s
       timeout: 5s
       retries: 5

@@ -5,8 +5,14 @@ migration modes. The database URL is resolved from the `DATABASE_URL`
 environment variable or the `-x database_url=...` Alembic option.
 """
 
+import os
+import sys
 from logging.config import fileConfig
 from typing import Any
+
+# Ensure the project root (/app) is on sys.path so `from app.db.models import Base`
+# works when Alembic loads env.py as a module from the alembic/ directory.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sqlalchemy import engine_from_config, pool
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -20,9 +26,11 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Target metadata — populated once app.db.models exists (M2-02).
-# Set to None for now; migrations import models explicitly.
-target_metadata = None
+# Target metadata — wired to SQLAlchemy models so `alembic revision --autogenerate`
+# and schema-drift detection work against the model definitions.
+from app.db.models import Base  # noqa: E402
+
+target_metadata = Base.metadata
 
 
 def get_database_url() -> str:

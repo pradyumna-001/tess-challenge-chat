@@ -7,9 +7,9 @@ Revises: 004_tools
 Create Date: 2026-12-15
 """
 
-from alembic import op
 import sqlalchemy as sa
 
+from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "005_shares_credits"
@@ -32,8 +32,6 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True),
                   server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
     )
-    op.create_index("ix_credit_accounts_id", "credit_accounts", ["id"], unique=False)
-    op.create_index("ix_credit_accounts_user_id", "credit_accounts", ["user_id"], unique=True)
 
     op.create_table(
         "shares",
@@ -43,8 +41,8 @@ def upgrade() -> None:
                   nullable=False),
         sa.Column("owner_user_id", sa.String(),
                   sa.ForeignKey("users.id", ondelete="CASCADE"),
-                  nullable=False, index=True),
-        sa.Column("token", sa.String(length=128), nullable=False, unique=True),  # public share token
+                  nullable=False),
+        sa.Column("token", sa.String(length=128), nullable=False),  # public share token
         sa.Column("token_hash", sa.String(length=128), nullable=False),  # hashed token for lookup
         sa.Column("is_revoked", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("revoked_at", sa.DateTime(timezone=True), nullable=True),
@@ -52,16 +50,14 @@ def upgrade() -> None:
                   server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),  # optional expiry (max 1 week per e-mail)
     )
-    op.create_index("ix_shares_id", "shares", ["id"], unique=False)
     op.create_index("ix_shares_token_hash", "shares", ["token_hash"], unique=True)
+    op.create_index("ix_shares_token", "shares", ["token"], unique=True)
     op.create_index("ix_shares_conversation_id", "shares", ["conversation_id"], unique=False)
 
 
 def downgrade() -> None:
     op.drop_index("ix_shares_conversation_id", table_name="shares")
+    op.drop_index("ix_shares_token", table_name="shares")
     op.drop_index("ix_shares_token_hash", table_name="shares")
-    op.drop_index("ix_shares_id", table_name="shares")
     op.drop_table("shares")
-    op.drop_index("ix_credit_accounts_user_id", table_name="credit_accounts")
-    op.drop_index("ix_credit_accounts_id", table_name="credit_accounts")
     op.drop_table("credit_accounts")

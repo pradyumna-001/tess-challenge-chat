@@ -12,9 +12,16 @@ Never print the API key. Never commit .env.
 """
 
 import asyncio
-import os
 import sys
 from pathlib import Path
+
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AsyncOpenAI,
+    AuthenticationError,
+    RateLimitError,
+)
 
 # Load .env from repo root (manual parse, no extra dependency)
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
@@ -53,14 +60,6 @@ print(f"Base URL: {NVIDIA_BASE_URL}")
 print(f"Probe model: {PROBE_MODEL}")
 print(f"API key present: {bool(NVIDIA_API_KEY)}")
 print()
-
-from openai import (
-    APIConnectionError,
-    APITimeoutError,
-    AsyncOpenAI,
-    AuthenticationError,
-    RateLimitError,
-)
 
 client = AsyncOpenAI(api_key=NVIDIA_API_KEY, base_url=NVIDIA_BASE_URL)
 
@@ -159,7 +158,7 @@ async def probe_vision() -> dict:
     result: dict = {"ok": False, "content": None, "usage": None, "error": None}
 
     # Minimal 1x1 red pixel PNG (base64)
-    RED_PIXEL_PNG_B64 = (
+    red_pixel_png_b64 = (
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
         "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
     )
@@ -175,7 +174,7 @@ async def probe_vision() -> dict:
                         {
                             "type": "image_url",
                             "image_url": {
-                                "url": f"data:image/png;base64,{RED_PIXEL_PNG_B64}"
+                                "url": f"data:image/png;base64,{red_pixel_png_b64}"
                             },
                         },
                     ],

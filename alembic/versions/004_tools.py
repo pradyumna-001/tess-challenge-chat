@@ -7,9 +7,9 @@ Revises: 003_documents
 Create Date: 2026-12-15
 """
 
-from alembic import op
 import sqlalchemy as sa
 
+from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "004_tools"
@@ -32,7 +32,6 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True),
                   server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
     )
-    op.create_index("ix_tool_definitions_id", "tool_definitions", ["id"], unique=False)
     op.create_index("ix_tool_definitions_name", "tool_definitions", ["name"], unique=True)
 
     op.create_table(
@@ -43,10 +42,10 @@ def upgrade() -> None:
                   nullable=False),
         sa.Column("message_id", sa.String(),
                   sa.ForeignKey("messages.id", ondelete="CASCADE"),
-                  nullable=True, index=True),
+                  nullable=True),
         sa.Column("tool_definition_id", sa.String(),
                   sa.ForeignKey("tool_definitions.id", ondelete="SET NULL"),
-                  nullable=True, index=True),
+                  nullable=True),
         sa.Column("tool_name", sa.String(length=128), nullable=False),
         sa.Column("arguments", sa.JSON(), nullable=False),  # structured tool input
         sa.Column("result", sa.JSON(), nullable=True),  # structured tool output
@@ -62,7 +61,6 @@ def upgrade() -> None:
             name="chk_tool_calls_status",
         ),
     )
-    op.create_index("ix_tool_calls_id", "tool_calls", ["id"], unique=False)
     op.create_index("ix_tool_calls_conversation_id", "tool_calls", ["conversation_id"], unique=False)
     op.create_index("ix_tool_calls_status", "tool_calls", ["status"], unique=False)
 
@@ -70,8 +68,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index("ix_tool_calls_status", table_name="tool_calls")
     op.drop_index("ix_tool_calls_conversation_id", table_name="tool_calls")
-    op.drop_index("ix_tool_calls_id", table_name="tool_calls")
     op.drop_table("tool_calls")
     op.drop_index("ix_tool_definitions_name", table_name="tool_definitions")
-    op.drop_index("ix_tool_definitions_id", table_name="tool_definitions")
     op.drop_table("tool_definitions")
