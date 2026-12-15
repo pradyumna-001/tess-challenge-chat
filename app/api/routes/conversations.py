@@ -46,6 +46,7 @@ async def list_conversations(
     result = await db.execute(
         select(Conversation)
         .where(Conversation.user_id == user_id)
+        .where(Conversation.is_archived == False)  # noqa: E712 — SQLAlchemy boolean comparison
         .order_by(Conversation.updated_at.desc())
     )
     conversations = result.scalars().all()
