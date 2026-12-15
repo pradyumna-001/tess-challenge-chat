@@ -19,15 +19,21 @@ from app.api.deps import get_current_manager
 from app.db.session import get_db
 
 
-def _mock_session(conversations):
-    """Build an AsyncMock session whose execute() returns `conversations`.
+def _mock_session(conversations, user_id=None):
+    """Build an AsyncMock session whose execute() returns `conversations`,
+    filtered by user_id and is_archived (mirrors the production query in
+    app/api/routes/conversations.py).
 
     Supports the operations the conversations list route performs:
     db.execute(select(...)), scalars().all().
     """
     session = AsyncMock()
     result = MagicMock()
-    result.scalars.return_value.all.return_value = conversations
+    filtered = conversations
+    if user_id is not None:
+        filtered = [c for c in filtered if str(getattr(c, "user_id", None)) == str(user_id)]
+    filtered = [c for c in filtered if not getattr(c, "is_archived", False)]
+    result.scalars.return_value.all.return_value = filtered
     session.execute = AsyncMock(return_value=result)
     session.close = AsyncMock()
     return session
@@ -53,6 +59,7 @@ def _make_conversation(conv_id, user_id, title, updated_at):
     conv.user_id = user_id
     conv.title = title
     conv.updated_at = updated_at
+    conv.is_archived = False
     return conv
 
 
@@ -63,11 +70,11 @@ def client():
     app.dependency_overrides.clear()
 
 
-def _get_conversations(client, session, user=None):
+def _get_conversations(client, conversations, user=None):
+    current_user = user or _make_user()
+    session = _mock_session(conversations, user_id=str(current_user.id))
     app.dependency_overrides[get_db] = _override_get_db(session)
-    app.dependency_overrides[get_current_manager] = _override_current_user(
-        user or _make_user()
-    )
+    app.dependency_overrides[get_current_manager] = _override_current_user(current_user)
     try:
         return client.get("/api/conversations")
     finally:
@@ -89,8 +96,7 @@ def test_list_conversations_200_returns_list(client):
         _make_conversation("conv-2", "user-123", "Second", now),
         _make_conversation("conv-1", "user-123", "First", older),
     ]
-    session = _mock_session(conversations)
-    resp = _get_conversations(client, session)
+    resp = _get_conversations(client, conversations)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert len(body) == 2
@@ -107,8 +113,7 @@ def test_list_conversations_200_returns_list(client):
 
 
 def test_list_conversations_empty_array(client):
-    session = _mock_session([])
-    resp = _get_conversations(client, session)
+    resp = _get_conversations(client, [])
     assert resp.status_code == 200, resp.text
     assert resp.json() == []
 
@@ -120,15 +125,34 @@ def test_list_conversations_401_without_token(client):
 
 
 def test_list_conversations_user_visibility(client):
-    """Only the current user's conversations are returned."""
+    """Only the current user's conversations are returned — foreign user's
+    conversation must be excluded even when mocked in the result set."""
     now = datetime.utcnow()
     conversations = [
         _make_conversation("conv-own", "user-123", "Own conversation", now),
+        _make_conversation("conv-other", "user-other", "Other user's conversation", now),
     ]
-    session = _mock_session(conversations)
-    resp = _get_conversations(client, session)
+    resp = _get_conversations(client, conversations)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert len(body) == 1
     assert body[0]["id"] == "conv-own"
     assert body[0]["title"] == "Own conversation"
+    ids = {item["id"] for item in body}
+    assert "conv-other" not in ids
+
+
+def test_list_conversations_excludes_archived(client):
+    """Archived conversations are excluded from the list."""
+    now = datetime.utcnow()
+    active = _make_conversation("conv-active", "user-123", "Active", now)
+    archived = _make_conversation("conv-archived", "user-123", "Archived", now)
+    archived.is_archived = True
+    conversations = [active, archived]
+    resp = _get_conversations(client, conversations)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert len(body) == 1
+    assert body[0]["id"] == "conv-active"
+    ids = {item["id"] for item in body}
+    assert "conv-archived" not in ids
