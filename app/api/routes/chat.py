@@ -27,6 +27,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_manager
 from app.db.models import (
@@ -125,6 +126,7 @@ async def _load_messages(
         select(Message)
         .where(Message.conversation_id == conversation_id)
         .order_by(Message.order_number)
+        .options(selectinload(Message.parts))
     )
     messages = []
     for m in result.scalars().all():
