@@ -67,31 +67,18 @@ async def _check_nvidia() -> dict[str, Any]:
 
 
 async def _check_tavily() -> dict[str, Any]:
-    """Tavily tool endpoint — API-key presence + lightweight connectivity.
+    """Tavily tool endpoint — API-key presence only.
 
     A full Tavily search would consume credits on every health check
-    (Docker HEALTHCHECK runs every 30s), so we verify key presence and
-    endpoint reachability without a search. Full tool reachability is
-    validated separately in M3 (tools working).
+    (Docker HEALTHCHECK runs every 30s), so we verify key presence
+    without hitting the network. Full tool reachability is validated
+    separately in M3 (tools working). Tavily's root does not support
+    HEAD (returns 405), so we deliberately do not probe it here.
     """
     start = time.perf_counter()
     if not settings.TAVILY_API_KEY or settings.TAVILY_API_KEY.startswith("your-"):
         return {"status": "unhealthy", "error": "TAVILY_API_KEY not configured", "latency_ms": int((time.perf_counter() - start) * 1000)}
-    try:
-        import urllib.request
-
-        req = urllib.request.Request(
-            "https://api.tavily.com",
-            method="HEAD",
-            headers={"User-Agent": "trilha-health-check"},
-        )
-        await asyncio.wait_for(
-            asyncio.to_thread(urllib.request.urlopen, req, timeout=_TIMEOUT_SECONDS),
-            timeout=_TIMEOUT_SECONDS,
-        )
-        return {"status": "ok", "latency_ms": int((time.perf_counter() - start) * 1000)}
-    except Exception as exc:  # noqa: BLE001
-        return {"status": "unhealthy", "error": type(exc).__name__, "latency_ms": int((time.perf_counter() - start) * 1000)}
+    return {"status": "ok", "latency_ms": int((time.perf_counter() - start) * 1000)}
 
 
 _CHECKS = [
