@@ -14,7 +14,7 @@ Auth options:
 Use **JWT (HS256) access tokens + bcrypt password hashing**, matching finAgent's pattern. Minimal, stateless auth; no OAuth/social login in v1.
 
 - `app/core/security.py`: `create_access_token` (30 min expiry), `decode_access_token`, `hash_password`/`verify_password` (bcrypt)
-- `app/api/routes/auth.py`: `POST /auth/login` returns `access_token` + user; `GET /auth/me`
+- `app/api/routes/auth.py`: `POST /api/auth/login` returns `access_token` + user; `GET /api/auth/me`
 - `app/api/deps.py`: `get_current_manager` — validates JWT, loads user from DB, 401 on failure
 - Frontend: memory-only token storage, `Authorization: Bearer <token>` header, 401 handler clears state
 
@@ -49,9 +49,9 @@ Use **JWT (HS256) access tokens + bcrypt password hashing**, matching finAgent's
 
 ## Compliance
 - [ ] Backend: `app/core/security.py` with `create_access_token`/`decode_access_token`/`hash_password`
-- [ ] Backend: `app/api/routes/auth.py` with `POST /auth/login`, `GET /auth/me`
+- [ ] Backend: `app/api/routes/auth.py` with `POST /api/auth/login`, `GET /api/auth/me`
 - [ ] Backend: `app/api/deps.py` with `get_current_manager` dependency (401 on failure)
-- [ ] Frontend: memory-only token storage; `Authorization: Bearer <token>`; 401 clears state, redirects to `/login`
+- [ ] Frontend: memory-only token storage; `Authorization: Bearer <token>`; 401 clears state, redirects to `/login`; API calls use `/api/...` prefix
 - [ ] No secrets, tokens, or PII in logs, README, vídeo, or audit events
 
 ## Notes

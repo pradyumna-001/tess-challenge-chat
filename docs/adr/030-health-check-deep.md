@@ -12,12 +12,12 @@ Health check options:
 3. **Liveness + readiness probes** (separate endpoints) — `/health/live` (process alive) + `/health/ready` (DB + deps); Kubernetes-style separation; more complexity than needed for single-container deploy
 
 ## Decision
-Use **deep health check** (`GET /health`):
+Use **deep health check** (`GET /api/health`):
 
 - **Checks**: PostgreSQL connectivity (SELECT 1), Redis connectivity (PING), NVIDIA NIM provider reachability (lightweight model list or embedding call), tool endpoint reachability (Tavily search HEAD or equivalent)
 - **Response**: `{"status": "ok" | "degraded" | "unhealthy", "dependencies": {"db": "...", "redis": "...", "llm": "...", "tools": "..."}, "latency_ms": ...}`
 - **Status codes**: 200 = ok, 503 = degraded/unhealthy
-- **Docker HEALTHCHECK**: `curl -f http://localhost:8000/health || exit 1`
+- **Docker HEALTHCHECK**: `curl -f http://localhost:8000/api/health || exit 1`
 - **Fail behavior**: If LLM provider is down but DB/Redis OK → status "degraded", 503; chat may still work for cached/recent conversations but new LLM calls fail. If DB down → 503 (service unusable).
 
 ## Rationale
@@ -54,10 +54,10 @@ Use **deep health check** (`GET /health`):
 **Cons**: Two endpoints; more complexity than needed for single-container
 
 ## Compliance
-- [ ] `GET /health` endpoint returns JSON with status and per-dependency status
+- [ ] `GET /api/health` endpoint returns JSON with status and per-dependency status
 - [ ] Checks: PostgreSQL, Redis, NVIDIA NIM provider, tool endpoints
 - [ ] 200 = ok, 503 = degraded/unhealthy
-- [ ] Docker HEALTHCHECK: `curl -f http://localhost:8000/health || exit 1`
+- [ ] Docker HEALTHCHECK: `curl -f http://localhost:8000/api/health || exit 1`
 - [ ] Latency recorded per check
 - [ ] `deploy_health_checked` audit event on startup (ADR 014)
 
