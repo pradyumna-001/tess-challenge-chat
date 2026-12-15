@@ -78,3 +78,194 @@ export async function apiClient(
 export function jsonBody(data: unknown): string {
   return JSON.stringify(data);
 }
+
+// ============================================================================
+// Chat API helpers (M2-07)
+// ============================================================================
+
+export interface Conversation {
+  id: string;
+  title: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Message {
+  role: string;
+  content: string;
+}
+
+export interface ConversationCreated {
+  id: string;
+  title: string | null;
+  created_at: string;
+}
+
+export type SSEEvent =
+  | { type: "token"; data: string }
+  | { type: "done"; data: { latency_ms: number } }
+  | { type: "error"; data: { message: string } }
+  | { type: "message"; data: Message }
+  | { type: "unknown"; event: string; data: unknown };
+
+function tryParseJSON(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Parse a `text/event-stream` response incrementally, yielding each complete
+ * SSE frame as it arrives. Handles frames split across chunks by buffering.
+ */
+async function* parseSSEStream(
+  response: Response
+): AsyncGenerator<SSEEvent> {
+  if (!response.body) {
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let currentEvent = "";
+  let currentData = "";
+
+  const flushFrame = (): SSEEvent | null => {
+    if (!currentData && !currentEvent) return null;
+    const data = tryParseJSON(currentData);
+    const event = currentEvent;
+    currentEvent = "";
+    currentData = "";
+    if (event === "token") return { type: "token", data: data as string };
+    if (event === "done") return { type: "done", data: data as { latency_ms: number } };
+    if (event === "error") return { type: "error", data: data as { message: string } };
+    if (event === "message") return { type: "message", data: data as Message };
+    return { type: "unknown", event, data };
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (value) {
+        buffer += decoder.decode(value, { stream: true });
+      }
+
+      // Process all complete lines currently in the buffer.
+      while (true) {
+        const newlineIdx = buffer.indexOf("\n");
+        if (newlineIdx === -1) break;
+
+        const line = buffer.slice(0, newlineIdx);
+        buffer = buffer.slice(newlineIdx + 1);
+
+        if (line === "") {
+          // Empty line terminates an SSE frame.
+          const frame = flushFrame();
+          if (frame) yield frame;
+        } else if (line.startsWith("event:")) {
+          currentEvent = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          const part = line.slice(5).trim();
+          currentData = currentData ? currentData + "\n" + part : part;
+        }
+        // Ignore id:, retry:, and other unknown fields.
+      }
+
+      if (done) break;
+    }
+
+    // Flush the decoder and process any remaining lines.
+    buffer += decoder.decode();
+    while (true) {
+      const newlineIdx = buffer.indexOf("\n");
+      if (newlineIdx === -1) break;
+
+      const line = buffer.slice(0, newlineIdx);
+      buffer = buffer.slice(newlineIdx + 1);
+
+      if (line === "") {
+        const frame = flushFrame();
+        if (frame) yield frame;
+      } else if (line.startsWith("event:")) {
+        currentEvent = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        const part = line.slice(5).trim();
+        currentData = currentData ? currentData + "\n" + part : part;
+      }
+    }
+
+    // Yield any trailing frame without a terminating blank line.
+    const frame = flushFrame();
+    if (frame) yield frame;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/**
+ * Create a new empty conversation owned by the current user.
+ * Returns the created conversation `{id, title, created_at}`.
+ */
+export async function createConversation(title?: string): Promise<ConversationCreated> {
+  const response = await apiClient("/api/conversations", {
+    method: "POST",
+    body: jsonBody({ title }),
+  });
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new Error("unauthorized");
+    }
+    throw new Error(`Failed to create conversation: ${response.status}`);
+  }
+
+  return response.json();
+}
+
+/**
+ * Send a message and stream the assistant response token-by-token.
+ * Yields SSE frames: `token`, `done`, or `error`.
+ */
+export async function* streamChat(
+  conversationId: string,
+  content: string
+): AsyncGenerator<SSEEvent> {
+  const response = await apiClient(`/api/chat/${conversationId}/message`, {
+    method: "POST",
+    body: jsonBody({ content }),
+  });
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new Error("unauthorized");
+    }
+    const errorText = await response.text().catch(() => "");
+    throw new Error(`Failed to send message: ${response.status} ${errorText}`);
+  }
+
+  yield* parseSSEStream(response);
+}
+
+/**
+ * Fetch the persisted message history for a conversation via SSE replay.
+ * Yields `message` frames, then a `done` frame.
+ */
+export async function* fetchHistory(
+  conversationId: string
+): AsyncGenerator<SSEEvent> {
+  const response = await apiClient(`/api/chat/${conversationId}/stream`, {
+    method: "GET",
+  });
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new Error("unauthorized");
+    }
+    throw new Error(`Failed to fetch history: ${response.status}`);
+  }
+
+  yield* parseSSEStream(response);
+}
