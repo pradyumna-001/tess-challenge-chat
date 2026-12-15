@@ -10,12 +10,12 @@ Chat with agents, compacted memory, and full audit. Tess technical challenge —
 
 | Area | Status | Evidence |
 |---|---|---|
-| Architecture decisions | ✅ Complete | 31 ADRs in `docs/adr/` |
-| Project scaffolding | ⬜ Planned | M2-01 issue |
-| Database schema | ⬜ Planned | M2-02 issue (14 tables via Alembic) |
-| Auth (JWT + bcrypt) | ⬜ Planned | M2-03 issue |
-| Streaming chat | ⬜ Planned | M2-04 issue |
-| Initial deploy | ⬜ Planned | M2-05 issue (Railway Hobby) |
+| Architecture decisions | ✅ Complete | 33 ADRs in `docs/adr/` |
+| Project scaffolding | ✅ Complete | M2-01 issue |
+| Database schema | ✅ Complete | M2-02 issue (14 tables via Alembic) |
+| Auth (JWT + bcrypt) | ✅ Complete | M2-03 issue |
+| Streaming chat | ✅ Complete | M2-04 issue |
+| Initial deploy | 🔄 In progress | M2-05 issue (Railway Hobby; code done, deploy pending) |
 | Tools (search/scrape/deterministic) | ⬜ Planned | M3-01 to M3-04 issues |
 | Vision / PDF / Sharing | ⬜ Planned | M4-01 to M4-03 issues |
 | Compaction / Credits / Audit | ⬜ Planned | M4-04 to M4-06 issues |
