@@ -1,6 +1,6 @@
 # Trilha
 
-**Public link:** https://trilha-demo.example.com (placeholder — will be deployed on Railway Hobby; update after deploy)
+**Public link:** https://tess-challenge-chat-production.up.railway.app
 
 Chat with agents, compacted memory, and full audit. Tess technical challenge — delivery 16/12/2026.
 
@@ -10,12 +10,12 @@ Chat with agents, compacted memory, and full audit. Tess technical challenge —
 
 | Area | Status | Evidence |
 |---|---|---|
-| Architecture decisions | ✅ Complete | 33 ADRs in `docs/adr/` |
+| Architecture decisions | ✅ Complete | 34 ADRs in `docs/adr/` |
 | Project scaffolding | ✅ Complete | M2-01 issue |
 | Database schema | ✅ Complete | M2-02 issue (14 tables via Alembic) |
 | Auth (JWT + bcrypt) | ✅ Complete | M2-03 issue |
 | Streaming chat | ✅ Complete | M2-04 issue |
-| Initial deploy | 🔄 In progress | M2-05 issue (Railway Hobby; code done, deploy pending) |
+| Initial deploy | ✅ Complete | M2-05 issue (Railway Hobby; public link live) |
 | Tools (search/scrape/deterministic) | ⬜ Planned | M3-01 to M3-04 issues |
 | Vision / PDF / Sharing | ⬜ Planned | M4-01 to M4-03 issues |
 | Compaction / Credits / Audit | ⬜ Planned | M4-04 to M4-06 issues |
@@ -92,7 +92,7 @@ graph TD
 
 ## Key decisions
 
-All 30 architectural decisions are logged in `docs/adr/` (following finAgent's pattern: Status / Context / Decision / Rationale / Consequences / Options Considered / Compliance / Notes / References). The most consequential ones:
+All 34 architectural decisions are logged in `docs/adr/` (following finAgent's pattern: Status / Context / Decision / Rationale / Consequences / Options Considered / Compliance / Notes / References). The most consequential ones:
 
 | ADR | Decision | Trade-off |
 |---|---|---|
@@ -140,6 +140,29 @@ Run evals: `pytest tests/eval/` (create as implementation progresses)
 | Unit converter (Tier 2 tool) | Optional; add if time permits |
 | Paid LangSmith tracing | Free tier; disable if quota exceeded |
 | Redis/Celery | Cuttable if M2 slips — SSE can run without Celery background jobs |
+
+---
+
+## Deploy
+
+**Platform:** Railway Hobby — single Docker container with managed PostgreSQL + Redis add-ons.
+
+**Public link:** https://tess-challenge-chat-production.up.railway.app
+
+**Health check:** `GET https://tess-challenge-chat-production.up.railway.app/health` returns `{"status": "ok", "dependencies": {"db": "ok", "redis": "ok", "llm": "ok", "tools": "ok"}}` (HTTP 200 when all dependencies are reachable; HTTP 503 degraded when any dependency is down).
+
+**Deploy configuration:** `railway.toml` at repo root (Docker build, `/health` path, restart policy `on_failure`).
+
+**Migrations:** `alembic upgrade head` runs automatically on container startup via the Dockerfile CMD, so tables are created on every deploy.
+
+**Railway environment variables (set in Railway dashboard, never committed):**
+- `DATABASE_URL` — Railway managed PostgreSQL async DSN
+- `MIGRATION_DATABASE_URL` — Railway managed PostgreSQL sync DSN (for Alembic)
+- `SECRET_KEY` — JWT signing key
+- `NVIDIA_API_KEY` — NVIDIA NIM API key
+- `TAVILY_API_KEY` — Tavily search/scrape API key
+- `REDIS_URL` — Railway managed Redis URL
+- `ENVIRONMENT=production`
 
 ---
 
