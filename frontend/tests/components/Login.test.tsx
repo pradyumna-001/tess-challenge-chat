@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 describe("Login", () => {
-  it("stores the token and navigates to / on successful login", async () => {
+  it("stores the token and navigates to the conversation list on successful login", async () => {
     vi.mocked(apiClient).mockResolvedValueOnce(
       new Response(JSON.stringify({ access_token: "tok-123" }), {
         status: 200,
@@ -64,7 +64,7 @@ describe("Login", () => {
     expect(call[0]).toBe("/api/auth/login");
     expect(call[1].method).toBe("POST");
     expect(vi.mocked(setToken)).toHaveBeenCalledWith("tok-123");
-    expect(navigateMock).toHaveBeenCalledWith("/", { replace: true });
+    expect(navigateMock).toHaveBeenCalledWith("/conversations", { replace: true });
   });
 
   it("shows an error when credentials are invalid (401)", async () => {
@@ -86,6 +86,7 @@ describe("Login", () => {
 
     expect(screen.getByText(/email ou senha inválidos/i)).toBeInTheDocument();
     expect(vi.mocked(setToken)).not.toHaveBeenCalled();
+    expect(navigateMock).not.toHaveBeenCalled();
   });
 
   it("shows a connection error when the API call fails", async () => {

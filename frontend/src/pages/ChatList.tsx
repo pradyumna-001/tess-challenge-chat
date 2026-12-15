@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient, createConversation, Conversation } from "../api/client";
+import LogoutButton from "../components/LogoutButton";
 
 /**
  * ChatList — lists the current user's conversations and lets them create
@@ -52,7 +53,17 @@ export default function ChatList() {
 
   return (
     <div style={{ padding: "2rem", maxWidth: "800px", margin: "0 auto" }}>
-      <h1>Trilha — Suas conversas</h1>
+      <header
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: "1.5rem",
+        }}
+      >
+        <h1>Trilha — Suas conversas</h1>
+        <LogoutButton />
+      </header>
 
       <button
         onClick={handleCreate}

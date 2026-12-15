@@ -30,7 +30,7 @@ export default function Login() {
       const data = await response.json();
       if (data.access_token) {
         setToken(data.access_token);
-        navigate("/", { replace: true });
+        navigate("/conversations", { replace: true });
       } else {
         setError("Resposta inválida do servidor.");
       }
@@ -44,7 +44,7 @@ export default function Login() {
   return (
     <div style={{ padding: "2rem", maxWidth: "400px", margin: "0 auto" }}>
       <h1>Entrar — Trilha</h1>
-      {error && <p style={{ color: "#c00" }}>{error}</p>}
+      {error && <p role="alert" style={{ color: "#c00" }}>{error}</p>}
       <form onSubmit={handleLogin}>
         <div style={{ marginBottom: "1rem" }}>
           <label htmlFor="email">E-mail</label><br />

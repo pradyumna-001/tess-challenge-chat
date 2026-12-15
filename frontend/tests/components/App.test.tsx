@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "../../src/App";
 import { getToken, setToken, clearToken } from "../../src/api/client";
 
@@ -58,6 +58,11 @@ describe("App", () => {
     expect(screen.getByText(/entrar — trilha/i)).toBeInTheDocument();
   });
 
+  it("redirects /conversations to /login when there is no token", () => {
+    renderAt("/conversations");
+    expect(screen.getByText(/entrar — trilha/i)).toBeInTheDocument();
+  });
+
   it("does not redirect to login at /chat/:id when a token is present", () => {
     mockFetchHistoryPending();
     setToken("tok-123");
@@ -66,5 +71,47 @@ describe("App", () => {
     // ChatView mounts under the token (synchronous loading state), not Login.
     expect(screen.queryByText(/entrar — trilha/i)).not.toBeInTheDocument();
     expect(screen.getByText(/carregando histórico/i)).toBeInTheDocument();
+  });
+
+  it("logs in to conversations, keeps the tab session on reload, and logs out", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ access_token: "tok-123" }), {
+            status: 200,
+          })
+        )
+        .mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }))
+    );
+
+    const app = renderAt("/login");
+    fireEvent.change(screen.getByLabelText(/e-mail/i), {
+      target: { value: "a@b.com" },
+    });
+    fireEvent.change(screen.getByLabelText(/senha/i), {
+      target: { value: "senha123" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /entrar/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Sair" })).toBeInTheDocument();
+    });
+    expect(getToken()).toBe("tok-123");
+
+    app.unmount();
+    renderAt("/conversations");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Sair" })).toBeInTheDocument();
+    });
+    expect(getToken()).toBe("tok-123");
+
+    fireEvent.click(screen.getByRole("button", { name: "Sair" }));
+    expect(getToken()).toBeNull();
+    await waitFor(() => {
+      expect(screen.getByText(/entrar — trilha/i)).toBeInTheDocument();
+    });
   });
 });
