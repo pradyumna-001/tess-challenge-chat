@@ -7,9 +7,9 @@ Revises: 001_users_conversations
 Create Date: 2026-12-15
 """
 
-from alembic import op
 import sqlalchemy as sa
 
+from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "002_messages"
@@ -32,8 +32,9 @@ def upgrade() -> None:
         # Monotonic order per conversation: no two messages share the same order.
         sa.UniqueConstraint("conversation_id", "order_number",
                             name="uq_messages_conversation_id_order_number"),
+        sa.CheckConstraint("order_number > 0",
+                           name="chk_messages_order_number_positive"),
     )
-    op.create_index("ix_messages_id", "messages", ["id"], unique=False)
     op.create_index("ix_messages_conversation_id_order_number",
                     "messages", ["conversation_id", "order_number"], unique=False)
 
@@ -42,7 +43,7 @@ def upgrade() -> None:
         sa.Column("id", sa.String(), primary_key=True, nullable=False),
         sa.Column("message_id", sa.String(),
                   sa.ForeignKey("messages.id", ondelete="CASCADE"),
-                  nullable=False, index=True),
+                  nullable=False),
         sa.Column("type", sa.String(length=32), nullable=False),  # text | tool_call | tool_result | image | document
         sa.Column("content", sa.Text(), nullable=True),
         sa.Column("content_json", sa.JSON(), nullable=True),  # structured payload (citations, tool args, etc.)
@@ -50,15 +51,12 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True),
                   server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
     )
-    op.create_index("ix_message_parts_id", "message_parts", ["id"], unique=False)
     op.create_index("ix_message_parts_message_id_order_index",
                     "message_parts", ["message_id", "order_index"], unique=False)
 
 
 def downgrade() -> None:
     op.drop_index("ix_message_parts_message_id_order_index", table_name="message_parts")
-    op.drop_index("ix_message_parts_id", table_name="message_parts")
     op.drop_table("message_parts")
     op.drop_index("ix_messages_conversation_id_order_number", table_name="messages")
-    op.drop_index("ix_messages_id", table_name="messages")
     op.drop_table("messages")

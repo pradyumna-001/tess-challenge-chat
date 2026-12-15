@@ -7,9 +7,9 @@ Revises: 002_messages
 Create Date: 2026-12-15
 """
 
-from alembic import op
 import sqlalchemy as sa
 
+from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "003_documents"
@@ -40,7 +40,6 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True),
                   server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
     )
-    op.create_index("ix_documents_id", "documents", ["id"], unique=False)
     op.create_index("ix_documents_conversation_id", "documents", ["conversation_id"], unique=False)
     op.create_index("ix_documents_user_id", "documents", ["user_id"], unique=False)
 
@@ -56,16 +55,13 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True),
                   server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
     )
-    op.create_index("ix_document_chunks_id", "document_chunks", ["id"], unique=False)
     op.create_index("ix_document_chunks_document_id_page_number",
                     "document_chunks", ["document_id", "page_number"], unique=False)
 
 
 def downgrade() -> None:
     op.drop_index("ix_document_chunks_document_id_page_number", table_name="document_chunks")
-    op.drop_index("ix_document_chunks_id", table_name="document_chunks")
     op.drop_table("document_chunks")
     op.drop_index("ix_documents_user_id", table_name="documents")
     op.drop_index("ix_documents_conversation_id", table_name="documents")
-    op.drop_index("ix_documents_id", table_name="documents")
     op.drop_table("documents")

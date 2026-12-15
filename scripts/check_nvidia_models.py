@@ -9,9 +9,10 @@ Never print the API key. Never commit .env.
 """
 
 import asyncio
-import os
 import sys
 from pathlib import Path
+
+import httpx
 
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
@@ -42,8 +43,6 @@ if not NVIDIA_API_KEY:
 print(f"Base URL: {NVIDIA_BASE_URL}")
 print(f"API key present: {bool(NVIDIA_API_KEY)}")
 print()
-
-import httpx
 
 
 async def main() -> None:
@@ -78,8 +77,6 @@ async def main() -> None:
 
     for m in models:
         model_id = m.get("id", "")
-        model_type = m.get("type", "")
-        owned_by = m.get("owned_by", "")
         lower_id = model_id.lower()
 
         if "embed" in lower_id or "embedding" in lower_id or "bge" in lower_id or "e5" in lower_id:

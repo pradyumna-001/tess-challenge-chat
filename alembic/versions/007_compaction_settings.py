@@ -7,9 +7,9 @@ Revises: 006_ledger_audit
 Create Date: 2026-12-15
 """
 
-from alembic import op
 import sqlalchemy as sa
 
+from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "007_compaction_settings"
@@ -27,8 +27,7 @@ def upgrade() -> None:
         sa.Column("is_sensitive", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True),
                   server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
-    )
-    op.create_index("ix_settings_key", "settings", ["key"], unique=False)
+        )
 
     op.create_table(
         "compaction_snapshots",
@@ -46,7 +45,6 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True),
                   server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
     )
-    op.create_index("ix_compaction_snapshots_id", "compaction_snapshots", ["id"], unique=False)
     op.create_index("ix_compaction_snapshots_conversation_id",
                     "compaction_snapshots", ["conversation_id"], unique=False)
 
@@ -54,7 +52,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index("ix_compaction_snapshots_conversation_id",
                   table_name="compaction_snapshots")
-    op.drop_index("ix_compaction_snapshots_id", table_name="compaction_snapshots")
     op.drop_table("compaction_snapshots")
-    op.drop_index("ix_settings_key", table_name="settings")
     op.drop_table("settings")

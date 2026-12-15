@@ -13,12 +13,12 @@ jobs:
       postgres:
         image: postgres:15-alpine
         env:
-          POSTGRES_USER: trilha
-          POSTGRES_PASSWORD: trilha
-          POSTGRES_DB: trilha
+          POSTGRES_USER: __DB_USER__
+          POSTGRES_PASSWORD: __DB_PASSWORD__
+          POSTGRES_DB: __DB_NAME__
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U trilha -d trilha"
+          --health-cmd "pg_isready -U __DB_USER__ -d __DB_NAME__"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 5
@@ -48,16 +48,16 @@ jobs:
 
       - name: Run Alembic migration check
         env:
-          DATABASE_URL: postgresql+asyncpg://trilha:trilha@localhost:5432/trilha
+          DATABASE_URL: postgresql+asyncpg://__DB_USER__:__DB_PASSWORD__@localhost:5432/__DB_NAME__
         run: alembic upgrade head
 
       - name: Run tests
         env:
-          DATABASE_URL: postgresql+asyncpg://trilha:trilha@localhost:5432/trilha
-          MIGRATION_DATABASE_URL: postgresql+psycopg://trilha:trilha@localhost:5432/trilha
-          SECRET_KEY: test-secret-key-do-not-use-in-production
-          NVIDIA_API_KEY: test-nvidia-key
-          TAVILY_API_KEY: test-tavily-key
+          DATABASE_URL: postgresql+asyncpg://__DB_USER__:__DB_PASSWORD__@localhost:5432/__DB_NAME__
+          MIGRATION_DATABASE_URL: postgresql+psycopg://__DB_USER__:__DB_PASSWORD__@localhost:5432/__DB_NAME__
+          SECRET_KEY: __PLACEHOLDER_SECRET_KEY__
+          NVIDIA_API_KEY: __PLACEHOLDER_NVIDIA_KEY__
+          TAVILY_API_KEY: __PLACEHOLDER_TAVILY_KEY__
         run: pytest tests/
 
       - name: Lint check

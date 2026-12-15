@@ -3,13 +3,13 @@
 Create users and conversations tables (core identity + multi-conversation).
 
 Revision ID: 001
-Revises: 
+Revises:
 Create Date: 2026-12-15
 """
 
-from alembic import op
 import sqlalchemy as sa
 
+from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "001_users_conversations"
@@ -31,7 +31,6 @@ def upgrade() -> None:
         sa.Column("is_active", sa.Boolean(), server_default=sa.text("true"), nullable=False),
     )
     op.create_index("ix_users_email", "users", ["email"], unique=True)
-    op.create_index("ix_users_id", "users", ["id"], unique=False)
 
     op.create_table(
         "conversations",
@@ -45,15 +44,12 @@ def upgrade() -> None:
                   server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
         sa.Column("is_archived", sa.Boolean(), server_default=sa.text("false"), nullable=False),
     )
-    op.create_index("ix_conversations_id", "conversations", ["id"], unique=False)
     op.create_index("ix_conversations_user_id_updated_at",
                     "conversations", ["user_id", "updated_at"], unique=False)
 
 
 def downgrade() -> None:
     op.drop_index("ix_conversations_user_id_updated_at", table_name="conversations")
-    op.drop_index("ix_conversations_id", table_name="conversations")
     op.drop_table("conversations")
-    op.drop_index("ix_users_id", table_name="users")
     op.drop_index("ix_users_email", table_name="users")
     op.drop_table("users")
