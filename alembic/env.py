@@ -8,9 +8,10 @@ environment variable or the `-x database_url=...` Alembic option.
 from logging.config import fileConfig
 from typing import Any
 
-from alembic import context
 from sqlalchemy import engine_from_config, pool
 from sqlalchemy.ext.asyncio import AsyncEngine
+
+from alembic import context
 
 # Alembic Config object, provides access to .ini values
 config = context.config
@@ -30,16 +31,19 @@ def get_database_url() -> str:
     Priority:
       1. Alembic -x database_url=... (command line override)
       2. DATABASE_URL environment variable
+      3. .ini placeholder value (used only when nothing else is set)
     """
     import os
 
     # Check for -x database_url=... passed on the command line
     cmd_url = config.get_main_option("sqlalchemy.url")
-    if cmd_url and "%(DATABASE_URL)s" not in cmd_url:
+    env_url = os.getenv("DATABASE_URL")
+
+    # Command-line -x override takes precedence
+    if cmd_url:
         return cmd_url
 
-    # Fall back to environment variable
-    env_url = os.getenv("DATABASE_URL")
+    # Environment variable takes precedence over .ini placeholder
     if env_url:
         return env_url
 
