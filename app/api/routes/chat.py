@@ -27,6 +27,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_manager
 from app.db.models import (
@@ -116,9 +117,6 @@ async def _save_message(
     db.add(msg)
     await db.flush()
     return msg
-
-
-from sqlalchemy.orm import selectinload
 
 
 async def _load_messages(

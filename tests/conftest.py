@@ -55,20 +55,26 @@ _test_session_factory = None
 def _run_alembic_upgrade(database_url: str) -> None:
     """Run ``alembic upgrade head`` via the Alembic Python API.
 
-    Uses the installed alembic package (from site-packages) rather than the
-    ``alembic`` CLI, which is not on PATH on Windows. Temporarily inserts
-    site-packages at the front of sys.path so the real alembic package wins
-    over the project's local ``alembic/`` directory (which only contains
-    migration files and shadows the installed package).
+    The project's local ``alembic/`` directory (migration files) shadows the
+    installed ``alembic`` package. We must insert the user site-packages
+    (where pip install --user puts packages) at the front of sys.path.
+    On Windows, ``site.getsitepackages()`` omits the user site-packages,
+    so we explicitly add ``site.getusersitepackages()``.
     """
     import site
     import sys
 
-    sp = site.getusersitepackages()
-    # Always insert site-packages at position 0 so the real alembic package
-    # wins over the project's local alembic/ directory (which only contains
-    # migration files and shadows the installed package).
-    sys.path.insert(0, sp)
+    # Collect all site-packages directories: system + user
+    # On Windows, getsitepackages() omits user site-packages, so we add it explicitly.
+    all_sp = list(site.getsitepackages())
+    user_sp = site.getusersitepackages()
+    if user_sp and user_sp not in all_sp:
+        all_sp.append(user_sp)
+
+    # Insert at front so the real alembic package wins over the project's
+    # local alembic/ directory (which only contains migration files).
+    for sp in reversed(all_sp):
+        sys.path.insert(0, sp)
 
     try:
         from alembic.config import Config
@@ -78,7 +84,10 @@ def _run_alembic_upgrade(database_url: str) -> None:
         config.set_main_option("sqlalchemy.url", database_url)
         command.upgrade(config, "head")
     finally:
-        sys.path.remove(sp)
+        # Remove the paths we added
+        for sp in all_sp:
+            if sp in sys.path:
+                sys.path.remove(sp)
 
 
 @pytest.fixture(scope="session")
