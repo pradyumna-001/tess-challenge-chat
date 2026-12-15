@@ -107,7 +107,7 @@ def _post(client, conversation_id, content, session, user=None):
     ] = _override_current_user(user or _fake_user())
     try:
         return client.post(
-            f"/chat/{conversation_id}/message", json={"content": content}
+            f"/api/chat/{conversation_id}/message", json={"content": content}
         )
     finally:
         app.dependency_overrides.clear()
@@ -119,7 +119,7 @@ def _get_stream(client, conversation_id, session, user=None):
         chat_mod.get_current_manager
     ] = _override_current_user(user or _fake_user())
     try:
-        return client.get(f"/chat/{conversation_id}/stream")
+        return client.get(f"/api/chat/{conversation_id}/stream")
     finally:
         app.dependency_overrides.clear()
 

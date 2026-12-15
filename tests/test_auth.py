@@ -52,7 +52,7 @@ def client():
 def _login(client, email, password, session):
     app.dependency_overrides[get_db] = _override_get_db(session)
     try:
-        return client.post("/auth/login", json={"email": email, "password": password})
+        return client.post("/api/auth/login", json={"email": email, "password": password})
     finally:
         app.dependency_overrides.clear()
 
@@ -130,7 +130,7 @@ def test_me_with_valid_token_returns_user(client):
 
     app.dependency_overrides[get_current_manager] = _manager_override
     try:
-        resp = client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+        resp = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
     finally:
         app.dependency_overrides.clear()
 
@@ -157,7 +157,7 @@ def test_me_with_bogus_token_returns_401(client):
     app.dependency_overrides[get_current_manager] = _manager_override
     try:
         resp = client.get(
-            "/auth/me", headers={"Authorization": "Bearer bogus.token.here"}
+            "/api/auth/me", headers={"Authorization": "Bearer bogus.token.here"}
         )
     finally:
         app.dependency_overrides.clear()
