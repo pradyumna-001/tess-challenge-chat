@@ -1,0 +1,258 @@
+"""Chat routes: streaming conversation endpoints.
+
+``POST /chat/{conversation_id}/message``  — send a message, receive a
+**real-time** SSE stream (``token`` deltas as they arrive from the LLM, then
+``done``, or ``error`` on failure).
+``GET  /chat/{conversation_id}/stream``  — SSE replay of a conversation's
+persisted messages (history), so a client can reconnect after a restart.
+
+Requires authentication (M2-03). ``conversation_id`` may be ``new`` to
+create a fresh conversation for the current user.
+
+The assistant response is generated with NVIDIA NIM ``stream=True`` and each
+delta is yielded to the client immediately (time-to-first-token << full
+generation time). The full response is persisted **before** yielding ``done``,
+so a turn is durable even if the client disconnects mid-stream.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Any, AsyncGenerator
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_manager
+from app.db.models import (
+    AuditEvent,
+    Conversation,
+    Message,
+    MessagePart,
+)
+from app.db.session import get_db
+from app.graph.checkpointer import build_state
+from app.graph.nodes import llm_stream
+from app.graph.state import AgentState
+
+router = APIRouter(prefix="/chat", tags=["chat"])
+
+# SSE chunk header / cache controls so proxies do not buffer the stream.
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "X-Accel-Buffering": "no",
+}
+
+
+class MessageIn(BaseModel):
+    content: str
+
+
+class ConversationOut(BaseModel):
+    id: str
+    title: str | None = None
+
+
+async def _ensure_conversation(
+    db: AsyncSession, user_id: str, conversation_id: str
+) -> str:
+    """Return an existing conversation id, or create one when ``new``.
+
+    Locks the conversation row (``FOR UPDATE``) for the duration of the
+    transaction so concurrent messages to the same conversation serialize and
+    each gets a unique, monotonic ``order_number`` (no race on the unique
+    ``(conversation_id, order_number)`` constraint).
+    """
+    if conversation_id == "new":
+        conv = Conversation(user_id=user_id, title=None)
+        db.add(conv)
+        await db.flush()
+        return str(conv.id)
+    result = await db.execute(
+        select(Conversation)
+        .where(Conversation.id == conversation_id)
+        .with_for_update()  # serialize concurrent writes to one conversation
+    )
+    conv = result.scalar_one_or_none()
+    if conv is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="conversation not found"
+        )
+    if str(conv.user_id) != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="not your conversation"
+        )
+    return str(conv.id)
+
+
+async def _next_order(db: AsyncSession, conversation_id: str) -> int:
+    result = await db.execute(
+        select(func.coalesce(func.max(Message.order_number), 0) + 1).where(
+            Message.conversation_id == conversation_id
+        )
+    )
+    return int(result.scalar_one() or 1)
+
+
+async def _save_message(
+    db: AsyncSession, conversation_id: str, role: str, content: str
+) -> Message:
+    order = await _next_order(db, conversation_id)
+    msg = Message(
+        conversation_id=conversation_id,
+        role=role,
+        order_number=order,
+    )
+    # Content lives in MessagePart (text part), not on Message itself
+    # (see app/db/models.py). Cascade saves the part with the message.
+    msg.parts = [
+        MessagePart(type="text", content=content, order_index=0)
+    ]
+    db.add(msg)
+    await db.flush()
+    return msg
+
+
+async def _load_messages(
+    db: AsyncSession, conversation_id: str
+) -> list[dict[str, Any]]:
+    result = await db.execute(
+        select(Message)
+        .where(Message.conversation_id == conversation_id)
+        .order_by(Message.order_number)
+    )
+    messages = []
+    for m in result.scalars().all():
+        # Content lives in MessagePart text parts; join them for replay.
+        text_parts = [
+            p.content
+            for p in (m.parts or [])
+            if p.type == "text" and p.content
+        ]
+        messages.append({"role": m.role, "content": "\n".join(text_parts)})
+    return messages
+
+
+def _sse(event: str, data: Any) -> str:
+    payload = data if isinstance(data, str) else json.dumps(data)
+    return f"event: {event}\ndata: {payload}\n\n"
+
+
+async def _audit(
+    db: AsyncSession,
+    event_name: str,
+    conversation_id: str | None,
+    user_id: str,
+    correlation_id: str | None,
+    status_value: str = "succeeded",
+    error_message: str | None = None,
+):
+    """Append an audit event (append-only ledger, M2-04 taxonomy)."""
+    db.add(
+        AuditEvent(
+            event_name=event_name,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            correlation_id=correlation_id or "",
+            status=status_value,
+            error_message=error_message,
+        )
+    )
+
+
+@router.post("/{conversation_id}/message")
+async def send_message(
+    conversation_id: str,
+    body: MessageIn,
+    request: Request,
+    current_user = Depends(get_current_manager),
+    db: AsyncSession = Depends(get_db),
+):
+    """Send a message and receive a real-time streaming SSE response."""
+    correlation_id = getattr(request.state, "correlation_id", None)
+    user_id = str(current_user.id)
+    is_new = conversation_id == "new"
+    conv_id = await _ensure_conversation(db, user_id, conversation_id)
+
+    # Persist the user's message before generation (never lost on failure).
+    await _save_message(db, conv_id, "user", body.content)
+
+    # Audit: new conversation + user message sent.
+    if is_new:
+        await _audit(db, "conversation_created", conv_id, user_id, correlation_id)
+    await _audit(db, "message_sent", conv_id, user_id, correlation_id)
+    await db.commit()
+
+    # Load history and build graph state.
+    history = await _load_messages(db, conv_id)
+    state: AgentState = build_state(
+        conversation_id=conv_id,
+        user_id=user_id,
+        correlation_id=correlation_id or "",
+        messages=history,
+        user_message=body.content,
+    )
+
+    async def event_stream() -> AsyncGenerator[str, None]:
+        start = time.perf_counter()
+        full_response = ""
+        error: str | None = None
+        try:
+            # Real streaming: yield each LLM delta as an SSE `token` as it
+            # arrives. `llm_stream` calls NVIDIA NIM with stream=True.
+            async for delta, accumulated in llm_stream(state):
+                full_response = accumulated
+                yield _sse("token", delta)
+                await asyncio.sleep(0)
+        except Exception as exc:  # surface as SSE error
+            error = f"stream failed: {exc}"
+
+        # Persist the assistant message + audit completion before `done` so
+        # the turn is durable even if the client disconnects mid-stream.
+        if full_response and not error:
+            await _save_message(db, conv_id, "assistant", full_response)
+        await _audit(
+            db,
+            "message_completed",
+            conv_id,
+            user_id,
+            correlation_id,
+            status_value="failed" if error else "succeeded",
+            error_message=error,
+        )
+        await db.commit()
+
+        if error:
+            yield _sse("error", {"message": error})
+            return
+        yield _sse("done", {"latency_ms": int((time.perf_counter() - start) * 1000)})
+
+    return StreamingResponse(
+        event_stream(), media_type="text/event-stream", headers=_SSE_HEADERS
+    )
+
+
+@router.get("/{conversation_id}/stream")
+async def stream_conversation(
+    conversation_id: str,
+    current_user = Depends(get_current_manager),
+    db: AsyncSession = Depends(get_db),
+):
+    """SSE replay of a conversation's persisted messages (history)."""
+    conv_id = await _ensure_conversation(db, str(current_user.id), conversation_id)
+    messages = await _load_messages(db, conv_id)
+
+    async def event_stream() -> AsyncGenerator[str, None]:
+        for msg in messages:
+            yield _sse("message", msg)
+            await asyncio.sleep(0)
+        yield _sse("done", {})
+
+    return StreamingResponse(
+        event_stream(), media_type="text/event-stream", headers=_SSE_HEADERS
+    )
