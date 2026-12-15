@@ -1,0 +1,130 @@
+/**
+ * Component tests for `ChatList` (`src/pages/ChatList.tsx`).
+ *
+ * `apiClient` and `createConversation` are mocked; `useNavigate` is mocked.
+ * A real `QueryClient` is provided so TanStack Query works as in production.
+ */
+
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, act, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import ChatList from "../../src/pages/ChatList";
+import { apiClient, createConversation } from "../../src/api/client";
+
+const navigateMock = vi.fn();
+
+vi.mock("react-router-dom", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react-router-dom")>();
+  return {
+    ...actual,
+    useNavigate: vi.fn(() => navigateMock),
+  };
+});
+
+vi.mock("../../src/api/client", () => ({
+  apiClient: vi.fn(),
+  createConversation: vi.fn(),
+}));
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: { retry: false, staleTime: Infinity },
+  },
+});
+
+beforeEach(() => {
+  navigateMock.mockClear();
+  vi.mocked(apiClient).mockClear();
+  vi.mocked(createConversation).mockClear();
+  queryClient.clear();
+  // Default: conversations list is empty.
+  vi.mocked(apiClient).mockResolvedValue(
+    new Response(JSON.stringify([]), { status: 200 })
+  );
+});
+
+afterEach(() => {
+  sessionStorage.removeItem("trilha_token");
+});
+
+function renderChatList() {
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/conversations"]}>
+        <ChatList />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+describe("ChatList", () => {
+  it("renders loading state, then the conversation list", async () => {
+    const conversations = [
+      { id: "c1", title: "Conversa 1", updated_at: "2026-12-15T09:00:00Z" },
+      { id: "c2", title: null, updated_at: "2026-12-15T09:30:00Z" },
+    ];
+    vi.mocked(apiClient).mockResolvedValueOnce(
+      new Response(JSON.stringify(conversations), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    );
+
+    renderChatList();
+    expect(screen.getByText(/carregando conversas/i)).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText("Conversa 1")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Conversa sem título")).toBeInTheDocument();
+  });
+
+  it("shows empty state when there are no conversations", async () => {
+    renderChatList();
+    await waitFor(() => {
+      expect(screen.getByText(/nenhuma conversa ainda/i)).toBeInTheDocument();
+    });
+  });
+
+  it("creates a conversation and navigates to its chat", async () => {
+    vi.mocked(createConversation).mockResolvedValueOnce({
+      id: "conv-new",
+      title: null,
+      created_at: "2026-12-15T09:00:00Z",
+    });
+
+    renderChatList();
+    await waitFor(() => {
+      expect(screen.getByText(/nenhuma conversa ainda/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /nova conversa/i }));
+
+    await waitFor(() => {
+      expect(navigateMock).toHaveBeenCalledWith("/chat/conv-new");
+    });
+    expect(vi.mocked(createConversation)).toHaveBeenCalled();
+  });
+
+  it("navigates to a conversation when an item is clicked", async () => {
+    const conversations = [
+      { id: "c1", title: "Conversa 1", updated_at: "2026-12-15T09:00:00Z" },
+    ];
+    vi.mocked(apiClient).mockResolvedValueOnce(
+      new Response(JSON.stringify(conversations), { status: 200 })
+    );
+
+    renderChatList();
+    await waitFor(() => {
+      expect(screen.getByText("Conversa 1")).toBeInTheDocument();
+    });
+
+    const item = screen.getByText("Conversa 1").closest("li");
+    act(() => {
+      fireEvent.click(item);
+    });
+
+    expect(navigateMock).toHaveBeenCalledWith("/chat/c1");
+  });
+});

@@ -47,8 +47,9 @@ export default function Login() {
       {error && <p style={{ color: "#c00" }}>{error}</p>}
       <form onSubmit={handleLogin}>
         <div style={{ marginBottom: "1rem" }}>
-          <label>E-mail</label><br />
+          <label htmlFor="email">E-mail</label><br />
           <input
+            id="email"
             type="email"
             name="email"
             required
@@ -56,8 +57,9 @@ export default function Login() {
           />
         </div>
         <div style={{ marginBottom: "1rem" }}>
-          <label>Senha</label><br />
+          <label htmlFor="senha">Senha</label><br />
           <input
+            id="senha"
             type="password"
             name="password"
             required
