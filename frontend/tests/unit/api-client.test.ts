@@ -1,0 +1,218 @@
+/**
+ * Unit tests for the API client (`src/api/client.ts`).
+ *
+ * Covers: token storage (sessionStorage), jsonBody serialization,
+ * apiClient 401 handling, createConversation, streamChat and fetchHistory
+ * with a mocked `fetch`. All external calls are mocked — no network, no
+ * real credentials.
+ */
+
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import {
+  getToken,
+  setToken,
+  clearToken,
+  jsonBody,
+  apiClient,
+  createConversation,
+  streamChat,
+  fetchHistory,
+  type SSEEvent,
+} from "../../src/api/client";
+
+const TOKEN_KEY = "trilha_token";
+
+function mockFetch(response: Response) {
+  const fn = vi.fn(() => Promise.resolve(response));
+  vi.stubGlobal("fetch", fn);
+  return fn;
+}
+
+beforeEach(() => {
+  // Start each test with a clean token and no global stubs leaked.
+  sessionStorage.removeItem(TOKEN_KEY);
+  vi.unstubAllGlobals();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("token storage", () => {
+  it("setToken then getToken round-trips", () => {
+    setToken("abc123");
+    expect(getToken()).toBe("abc123");
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBe("abc123");
+  });
+
+  it("clearToken removes the token", () => {
+    setToken("abc123");
+    clearToken();
+    expect(getToken()).toBeNull();
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+  });
+
+  it("getToken returns null when no token is stored", () => {
+    expect(getToken()).toBeNull();
+  });
+});
+
+describe("jsonBody", () => {
+  it("serializes an object to a JSON string", () => {
+    expect(jsonBody({ email: "a@b.com", password: "x" })).toBe(
+      '{"email":"a@b.com","password":"x"}'
+    );
+  });
+});
+
+describe("apiClient", () => {
+  it("sends Authorization header when a token is stored", async () => {
+    setToken("tok-123");
+    const fetchMock = mockFetch(
+      new Response(JSON.stringify({ ok: true }), { status: 200 })
+    );
+
+    await apiClient("/api/conversations", { method: "GET" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.headers).toMatchObject({
+      Authorization: "Bearer tok-123",
+      "Content-Type": "application/json",
+    });
+  });
+
+  it("clears token and dispatches auth:unauthorized on 401", async () => {
+    setToken("tok-123");
+    const dispatchSpy = vi.spyOn(window, "dispatchEvent");
+    const fetchMock = mockFetch(new Response(null, { status: 401 }));
+
+    const res = await apiClient("/api/auth/login", { method: "POST" });
+
+    expect(res.status).toBe(401);
+    expect(getToken()).toBeNull();
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "auth:unauthorized" })
+    );
+    dispatchSpy.mockRestore();
+  });
+
+  it("does not clear token on non-401 errors", async () => {
+    setToken("tok-123");
+    const dispatchSpy = vi.spyOn(window, "dispatchEvent");
+    const fetchMock = mockFetch(new Response(null, { status: 500 }));
+
+    const res = await apiClient("/api/conversations", { method: "GET" });
+
+    expect(res.status).toBe(500);
+    expect(getToken()).toBe("tok-123");
+    expect(dispatchSpy).not.toHaveBeenCalled();
+    dispatchSpy.mockRestore();
+  });
+});
+
+describe("createConversation", () => {
+  it("returns the created conversation on 201", async () => {
+    const body = { id: "conv-1", title: "Nova conversa", created_at: "2026-12-15T09:00:00Z" };
+    mockFetch(
+      new Response(JSON.stringify(body), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      })
+    );
+
+    const created = await createConversation("Nova conversa");
+
+    expect(created).toMatchObject({ id: "conv-1", title: "Nova conversa" });
+  });
+
+  it("throws 'unauthorized' on 401", async () => {
+    mockFetch(new Response(null, { status: 401 }));
+
+    await expect(createConversation()).rejects.toThrow("unauthorized");
+  });
+});
+
+describe("streamChat", () => {
+  function sseResponse(frames: string[]) {
+    const encoder = new TextEncoder();
+    const body = frames.join("");
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(body));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { "content-type": "text/event-stream" } }
+    );
+  }
+
+  it("yields token and done frames from an SSE stream", async () => {
+    const frames =
+      "event: token\ndata: Olá\n\n" +
+      "event: token\ndata: mundo\n\n" +
+      "event: done\ndata: {\"latency_ms\": 120}\n\n";
+    mockFetch(sseResponse([frames]));
+
+    const events: SSEEvent[] = [];
+    for await (const event of streamChat("conv-1", "oi")) {
+      events.push(event);
+    }
+
+    expect(events.map((e) => e.type)).toEqual(["token", "token", "done"]);
+    expect(events[0].data).toBe("Olá");
+    expect(events[1].data).toBe("mundo");
+    expect((events[2].data as { latency_ms: number }).latency_ms).toBe(120);
+  });
+
+  it("yields an error frame when the stream contains one", async () => {
+    const frames = "event: error\ndata: {\"message\": \"timeout\"}\n\n";
+    mockFetch(sseResponse([frames]));
+
+    const events: SSEEvent[] = [];
+    for await (const event of streamChat("conv-1", "oi")) {
+      events.push(event);
+    }
+
+    expect(events.map((e) => e.type)).toEqual(["error"]);
+    expect((events[0].data as { message: string }).message).toBe("timeout");
+  });
+
+  it("throws 'unauthorized' on 401", async () => {
+    mockFetch(new Response(null, { status: 401 }));
+
+    const gen = streamChat("conv-1", "oi");
+    await expect(gen.next()).rejects.toThrow("unauthorized");
+  });
+});
+
+describe("fetchHistory", () => {
+  it("yields message frames then done from an SSE stream", async () => {
+    const frames =
+      'event: message\ndata: {"role":"user","content":"oi"}\n\n' +
+      'event: message\ndata: {"role":"assistant","content":"Olá"}\n\n' +
+      "event: done\ndata: {}\n\n";
+    const encoder = new TextEncoder();
+    mockFetch(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(frames));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } }
+      )
+    );
+
+    const events: SSEEvent[] = [];
+    for await (const event of fetchHistory("conv-1")) {
+      events.push(event);
+    }
+
+    expect(events.map((e) => e.type)).toEqual(["message", "message", "done"]);
+    expect((events[0].data as { role: string }).role).toBe("user");
+    expect((events[1].data as { role: string }).role).toBe("assistant");
+  });
+});
