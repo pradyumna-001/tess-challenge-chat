@@ -1,12 +1,20 @@
 """Trilha FastAPI application entrypoint.
 
 Configures CORS, correlation-ID middleware for audit tracing,
-and includes API routers. Core routing is wired per-issue
-(M2-03 auth, M2-04 chat, M2-05 health).
+includes API routers, and serves the frontend SPA build in production
+(single-container decision: ADR 026).
+
+Core routing is wired per-issue (M2-03 auth, M2-04 chat, M2-05 health).
+All API routes are prefixed with `/api/` so they do not collide with
+frontend SPA routes served from `frontend/dist/`.
 """
 
-from fastapi import FastAPI, Request
+import os
+
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
@@ -26,9 +34,33 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(auth_router)
-app.include_router(chat_router)
-app.include_router(health_router)
+# API routes under /api/ prefix so frontend SPA routes (/login, /chat/:id)
+# can be served from the same origin without collision.
+app.include_router(auth_router, prefix="/api")
+app.include_router(chat_router, prefix="/api")
+app.include_router(health_router, prefix="/api")
+
+# Serve frontend static assets (JS/CSS from Vite build).
+_STATIC_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(__file__)), "frontend", "dist"
+)
+if os.path.isdir(_STATIC_DIR):
+    app.mount(
+        "/assets",
+        StaticFiles(directory=os.path.join(_STATIC_DIR, "assets")),
+        name="static",
+    )
+
+    @app.get("/")
+    async def _spa_root():
+        return FileResponse(os.path.join(_STATIC_DIR, "index.html"))
+
+    @app.get("/{full_path:path}")
+    async def _spa_fallback(full_path: str):
+        """SPA fallback: serve index.html for frontend routes, 404 for /api/*."""
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="not found")
+        return FileResponse(os.path.join(_STATIC_DIR, "index.html"))
 
 
 @app.middleware("http")

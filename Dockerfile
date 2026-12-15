@@ -1,4 +1,13 @@
 # syntax=docker/dockerfile:1
+# Frontend build stage — produces frontend/dist/ inside the image.
+FROM node:20-alpine AS frontend-builder
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json* ./
+RUN npm install
+COPY frontend/ .
+RUN npm run build
+
+# Python builder stage — installs dependencies into a virtualenv.
 FROM python:3.11-slim AS builder
 
 WORKDIR /app
@@ -33,6 +42,8 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
 COPY --from=builder $VIRTUAL_ENV $VIRTUAL_ENV
+# Frontend SPA build served by FastAPI (single-container, ADR 026)
+COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 COPY . .
 
@@ -44,6 +55,6 @@ USER appuser
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')" || exit 1
 
 CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]

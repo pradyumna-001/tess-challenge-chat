@@ -53,7 +53,7 @@ Use **SSE (Server-Sent Events)** matching finAgent `app/services/sse.py` pattern
 **Cons**: Inefficient; high latency; not true streaming
 
 ## Compliance
-- [ ] `GET /chat/{conversation_id}/stream` SSE endpoint
+- [ ] `GET /api/chat/{conversation_id}/stream` SSE endpoint
 - [ ] Event format: `data: {json}\n\n`
 - [ ] Event types: token, tool_call_started/succeeded/failed, tool_result, compaction_started/completed, credit_reserved/settled/cap_reached, done, error
 - [ ] Tool call timeout within stream (ADR 006)

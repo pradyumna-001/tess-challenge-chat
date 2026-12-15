@@ -11,7 +11,7 @@ The question for M2-05: deploy backend-only API now and add frontend static asse
 ## Decision
 Deploy **backend-only API to Railway Hobby for M2-05**; add frontend static assets to the same container in M2-06/07.
 
-- **M2-05 public link**: backend API only (`/auth`, `/chat`, `/health`); no chat UI yet
+- **M2-05 public link**: backend API only (`/api/auth`, `/api/chat`, `/api/health`); no chat UI yet
 - **M2-06/07**: React TypeScript frontend built to static assets, served by FastAPI in the same container (single container per ADR 018)
 - **No CORS between services** — same container serves both once frontend is added
 
@@ -50,9 +50,9 @@ Deploy **backend-only API to Railway Hobby for M2-05**; add frontend static asse
 
 ## Compliance
 - [ ] Railway Hobby public URL reachable in anonymous window
-- [ ] `/health` returns 200 with all dependencies ok (deep check, ADR 030)
+- [ ] `/api/health` returns 200 with all dependencies ok (deep check, ADR 030)
 - [ ] Docker HEALTHCHECK passes on single container
-- [ ] `/auth/login`, `/chat/{id}/message`, `/chat/{id}/stream` reachable via public link
+- [ ] `/api/auth/login`, `/api/chat/{id}/message`, `/api/chat/{id}/stream` reachable via public link
 - [ ] Frontend static assets added to same container in M2-06/07
 
 ## Notes

@@ -35,7 +35,7 @@ Chat with agents, compacted memory, and full audit. Tess technical challenge —
 | Images and vision | `nemotron-3.5-super-vl-120b-a12b` (VLM) via NVIDIA NIM; `image_url` base64; cost recorded |
 | PDFs in chat | `pymupdf` per-page text extraction + image rendering for VLM; page/trecho citation; legible error for invalid PDF |
 | Share conversation | Read-only, revocable, audited link; visitor cannot edit or create credits |
-| Cloud deploy with public link | Single Docker container; FastAPI + static React frontend; `/health` with deep dependency check |
+| Cloud deploy with public link | Single Docker container; FastAPI + static React frontend; `/api/health` with deep dependency check |
 | Database persistence (users, conversations, messages, settings, tools, states) | 14 relational tables; JSONB for variable payloads; append-only credit ledger |
 | Auto-compaction without interrupting chat | Trigger at 80% context window; preserves critical facts verbatim; `compaction_started/completed` audited |
 | Credit/token cap with accounting | Real usage per call (`prompt_tokens`/`completion_tokens`); reserve/settle; block on cap |
@@ -149,9 +149,9 @@ Run evals: `pytest tests/eval/` (create as implementation progresses)
 
 **Public link:** https://tess-challenge-chat-production.up.railway.app
 
-**Health check:** `GET https://tess-challenge-chat-production.up.railway.app/health` returns `{"status": "ok", "dependencies": {"db": "ok", "redis": "ok", "llm": "ok", "tools": "ok"}}` (HTTP 200 when all dependencies are reachable; HTTP 503 degraded when any dependency is down).
+**Health check:** `GET https://tess-challenge-chat-production.up.railway.app/api/health` returns `{"status": "ok", "dependencies": {"db": "ok", "redis": "ok", "llm": "ok", "tools": "ok"}}` (HTTP 200 when all dependencies are reachable; HTTP 503 degraded when any dependency is down).
 
-**Deploy configuration:** `railway.toml` at repo root (Docker build, `/health` path, restart policy `on_failure`).
+**Deploy configuration:** `railway.toml` at repo root (Docker build, `/api/health` path, restart policy `on_failure`).
 
 **Migrations:** `alembic upgrade head` runs automatically on container startup via the Dockerfile CMD, so tables are created on every deploy.
 
