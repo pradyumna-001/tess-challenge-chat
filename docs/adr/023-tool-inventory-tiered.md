@@ -81,7 +81,7 @@ Tiered toolkit — small native core first, MCP as differential last:
 
 ## Compliance
 - [ ] `web_search`: returns title/URL/snippet; cites source; irrelevant sources rejected
-- [ ] `web_scrape`: returns clean text with source URL; dead URL/timeout → visible fallback + `tool_call_failed` audit
+- [x] `web_scrape`: returns clean text with source URL; dead URL/timeout → visible fallback + `tool_call_failed` audit
 - [ ] `calculator`: safe AST parser; division by zero typed error
 - [ ] `datetime_now`: explicit timezone; America/Sao_Paulo default
 - [ ] `document_search`: page/trecho citation; absent answer returns not found

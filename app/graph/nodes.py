@@ -24,6 +24,8 @@ from app.tools.datetime_now import DatetimeNowInput as _DatetimeInput
 from app.tools.datetime_now import datetime_now as _datetime_fn
 from app.tools.web_search import WebSearchInput as _WebSearchInput
 from app.tools.web_search import web_search as _web_search_fn
+from app.tools.web_scrape import WebScrapeInput as _WebScrapeInput
+from app.tools.web_scrape import web_scrape as _web_scrape_fn
 
 # --- Tool registry (OpenAI function-calling schema) -------------------------
 # M3 Tier 1 + Tier 2 tools. Each schema is the Pydantic input schema rendered
@@ -36,6 +38,15 @@ TOOLS: list[dict[str, Any]] = [
             "description": "Search the web for current information. Returns "
             "title, URL, and snippet for each result; cite sources in the answer.",
             "parameters": _WebSearchInput.model_json_schema(),
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_scrape",
+            "description": "Scrape a web page URL and return its clean extracted "
+            "text with title and source URL; cite the source in the answer.",
+            "parameters": _WebScrapeInput.model_json_schema(),
         },
     },
     {
@@ -60,6 +71,7 @@ TOOLS: list[dict[str, Any]] = [
 
 _TOOL_NAME_TO_FN: dict[str, Any] = {
     "web_search": _web_search_fn,
+    "web_scrape": _web_scrape_fn,
     "calculator": _calculate_fn,
     "datetime_now": _datetime_fn,
 }
@@ -317,6 +329,35 @@ async def _run_web_search(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _run_web_scrape(args: dict[str, Any]) -> dict[str, Any]:
+    """Run web_scrape with validation and typed error handling."""
+    url = args.get("url", "")
+    if not isinstance(url, str) or not url.strip():
+        return {
+            "content": "",
+            "error": "web_scrape requires a non-empty URL",
+            "error_type": "tool_invalid_input",
+        }
+    output = await _web_scrape_fn(url.strip())
+    if output.error:
+        return {
+            "content": "",
+            "error": output.error,
+            "error_type": output.error_type or "tool_provider_error",
+            "source_url": output.source_url,
+            "title": output.title,
+        }
+    lines = []
+    for r in output.results:
+        lines.append(f"- {r.title} ({r.url}): {r.content}")
+    content = "\n".join(lines) if lines else "no content extracted"
+    return {
+        "content": content,
+        "source_url": output.source_url,
+        "title": output.title,
+    }
+
+
 def _run_calculator(args: dict[str, Any]) -> dict[str, Any]:
     """Run calculator with validation and typed error handling."""
     expression = args.get("expression", "")
@@ -360,6 +401,7 @@ def _run_datetime_now(args: dict[str, Any]) -> dict[str, Any]:
 # sync or async; ``tool_execute`` handles both through one dispatch path.
 _TOOL_RUNNERS: dict[str, Any] = {
     "web_search": _run_web_search,
+    "web_scrape": _run_web_scrape,
     "calculator": _run_calculator,
     "datetime_now": _run_datetime_now,
 }

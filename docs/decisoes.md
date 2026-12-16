@@ -67,6 +67,45 @@ Implementar `DELETE /api/conversations/{id}` com hard-delete em cascata, auditor
 
 ---
 
+## 2026-12-16: M3-02 — Web scraping com Tavily Extract (Tier 1)
+
+### Decisão
+Implementar `web_scrape` (Tavily Extract API) como Tier 1 obrigatório, emparelhado com `web_search` já entregue em m3-01. Mesma assinatura de contrato: Pydantic `WebScrapeInput(url)`, saída estruturada `{results, source_url, title, fetched_at, tokens_used, error}`, timeout 15s, teto 50k chars com aviso de truncamento, erros tipados `tool_timeout`/`tool_provider_error`/`tool_no_results`/`tool_configuration_error`, conteúdo tratado como dado não confiável (apenas conteúdo de usuário, nunca instrução de sistema). Registrado em `TOOLS`, `_TOOL_NAME_TO_FN`, `_TOOL_RUNNERS` e exportado em `app/tools/__init__.py`.
+
+### Fonte Consultada
+- **ADR 023** (Tool Inventory — Tier 1): `web_scrape` nunca é cortado; compliance item agora concluído
+- **ADR 006** (tool contract: input validado, saída estruturada, timeout, limite de tamanho, erro tipado, citação obrigatória; dados não confiáveis)
+- **CLAUDE.md §3** (mapa requisito → prova: tools row — "busca/scraping com fonte; falha externa com fallback")
+- **CLAUDE.md §6** (guardrails: tools e scraping)
+- **Release It!** (timeouts, circuit breakers); **OWASP LLM** (indirect prompt injection)
+
+### Trade-off
+- **Tavily Extract vs self-built fetch**: escolhido Tavily Extract por reusar `TAVILY_API_KEY` já existente e o mesmo padrão de falha tratado de `web_search`. Trade-off: depende de chave terceirizada, mas é o slice mais rápido e previsível (evita bot-detection, charset, 403/429 próprios).
+- **Assíncrono via tool loop padrão**: não adiciona novo caminho de execução; reaproveita `llm_stream` → `tool_execute` → resposta final já existente.
+
+### Modo de Falha Evitado
+- URL morta/timeout/página gigante trava o chat (timeout 15s + teto 50k + erro tipado + chat continua degradado)
+- Conteúdo da página injetado como instrução de sistema (saída vai apenas como conteúdo de usuário)
+- Falha não auditada (`tool_call_failed` + `ToolCall` persistido)
+
+### Teste/Eval que Prova
+- **`tests/unit/test_tool_web_scrape.py`**: título/URL/conteúdo, truncamento >50k, `tool_timeout`, `tool_provider_error`, `tool_no_results`, `tool_configuration_error`, validação de URL
+- **`tests/integration/test_tool_web_scrape.py`**: loop LLM → tool → resposta cita fonte; erro → chat continua + `tool_call_failed` auditado; `ToolCall` persistido com `tool_name == "web_scrape"`
+
+### Evento de Auditoria Registrado
+`tool_call_started` → `tool_call_succeeded` (ou `tool_call_failed`), com `tool_name="web_scrape"`, `source_url`, `title`, correlação por `correlation_id`.
+
+### Impacto em Custo/Latência
+- **Backend**: uma chamada POST ao Tavily Extract por tool call (~1–3s), sem tokens de LLM extras. Latência incluída no `latency_ms` do `done`.
+- **Bundle**: nenhuma mudança no frontend.
+
+### Corte se Faltar Tempo
+- Manter apenas `web_search` (m3-01) e cortar `web_scrape` — mas ADR 023 classifica `web_scrape` como "never cut" do Tier 1; cortes só em último recurso.
+
+---
+
+---
+
 ## 2026-12-16: M5-15 — Auto-title Conversations from First Message (LLM-generated)
 
 ### Decisão
