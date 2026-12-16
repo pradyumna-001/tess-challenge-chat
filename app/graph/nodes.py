@@ -92,7 +92,7 @@ async def _stream_completion(
     )
     if tools:
         create_kwargs["tools"] = tools
-        create_kwargs["tool_choice"] = "required"
+        create_kwargs["tool_choice"] = "auto"
 
     completion = await client.chat.completions.create(**create_kwargs)
     # Accumulate tool_call deltas across chunks (indexed by tool_call index).
