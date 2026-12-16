@@ -22,7 +22,7 @@ import json
 import time
 from typing import Any, AsyncGenerator
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
@@ -210,6 +210,7 @@ async def send_message(
     conversation_id: str,
     body: MessageIn,
     request: Request,
+    background_tasks: BackgroundTasks,
     current_user = Depends(get_current_manager),
     db: AsyncSession = Depends(get_db),
 ):
@@ -351,17 +352,19 @@ async def send_message(
         if full_response and not error:
             await _save_message(db, conv_id, "assistant", full_response)
 
-            # After the FIRST assistant reply of a NEW conversation, asynchronously
-            # generate a 3-6 word title. Never blocks or delays the reply.
+            # After the FIRST assistant reply of a NEW conversation, schedule
+            # title generation as a background task so it never blocks or
+            # delays the reply. BackgroundTasks (rather than a bare
+            # asyncio.create_task) keeps a strong reference so the job is not
+            # garbage-collected / cancelled mid-execution (issue #67, M5-15).
             if is_new:
-                asyncio.create_task(
-                    apply_title_after_first_reply(
-                        conversation_id=conv_id,
-                        user_id=user_id,
-                        user_message=body.content,
-                        assistant_message=full_response,
-                        correlation_id=correlation_id or "",
-                    )
+                background_tasks.add_task(
+                    apply_title_after_first_reply,
+                    conversation_id=conv_id,
+                    user_id=user_id,
+                    user_message=body.content,
+                    assistant_message=full_response,
+                    correlation_id=correlation_id or "",
                 )
         await _audit(
             db,

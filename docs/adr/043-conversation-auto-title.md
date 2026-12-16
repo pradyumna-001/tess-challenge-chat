@@ -20,14 +20,14 @@ Generate conversation titles using `nvidia/nemotron-3.5-lightning-30b-a3b` (conf
 
 Flow:
 1. `POST /chat/{id}/message` with `conversation_id="new"` → creates conversation with `title_source="provisional"` and title = first ~40 chars of user message
-2. After assistant reply completes → `asyncio.create_task(apply_title_after_first_reply(...))` generates 3-6 word title in background
+2. After assistant reply completes → FastAPI `BackgroundTasks` schedules `apply_title_after_first_reply(...)`; the title job uses a fresh database session so it does not rely on the request session
 3. On success → `conversation.title` updated, `title_source="generated"`, `title_model` set, credit ledger entry + `conversation_titled` audit event
 4. On failure → provisional title kept, `conversation_titled` with `status="failed"`
 5. `PATCH /conversations/{id}/title` → manual rename, `title_source="manual"` (immutable — service layer skips generation for manual titles)
 
 ## Rationale
 - **Model choice**: `nemotron-3.5-lightning-30b-a3b` is text-only, cheap, fast — ideal for title generation. The VLM primary model would be overkill and costlier (ADR 002, AI Engineering cap. 9).
-- **Async generation**: Never blocks first-reply latency. Fire-and-forget via `asyncio.create_task` (issue #67 requirement).
+- **Async generation**: Never blocks first-reply latency. FastAPI `BackgroundTasks` keeps a strong reference to the job and, unlike a bare fire-and-forget task, works reliably with the application lifecycle.
 - **Provisional title**: Guarantees no conversation is ever "sem título" (issue #67 failure path).
 - **Manual title immutability**: `title_source="manual"` is checked in `_run_title_flow` before generation.
 - **Credit ledger**: Small fixed cost (1 cent), recorded via `CreditLedgerEntry` + `credit_settled` audit event (ADR 008).
@@ -43,7 +43,7 @@ Flow:
 ### Negative
 - Provisional title may be suboptimal until generated title arrives
 - Small additional cost per conversation (~$0.01)
-- Async task may not complete if the process crashes (acceptable — provisional title stands)
+- Background task may not complete if the process crashes (acceptable — provisional title stands)
 
 ## Options Considered
 
