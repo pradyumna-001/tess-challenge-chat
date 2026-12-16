@@ -22,7 +22,7 @@ from app.core.security import create_access_token
 def _fake_llm_stream(deltas):
     """Async generator yielding ``(delta, accumulated)`` pairs."""
 
-    async def _gen(state, client=None):
+    async def _gen(state, client=None, **kwargs):
         accumulated = ""
         for delta in deltas:
             accumulated += delta
