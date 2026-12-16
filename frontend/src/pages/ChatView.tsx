@@ -50,6 +50,10 @@ export default function ChatView() {
   };
 
   const handleRemoveFile = (id: string) => {
+    const file = attachedFiles.find((f) => f.id === id);
+    if (file?.previewUrl) {
+      URL.revokeObjectURL(file.previewUrl);
+    }
     setAttachedFiles((prev) => prev.filter((f) => f.id !== id));
   };
 
@@ -105,6 +109,12 @@ export default function ChatView() {
 
     return () => {
       cancelled = true;
+      // Revoke blob URLs for any still-attached files on unmount.
+      attachedFiles.forEach((f) => {
+        if (f.previewUrl) {
+          URL.revokeObjectURL(f.previewUrl);
+        }
+      });
     };
   }, [conversationId, setMessages]);
 
@@ -122,6 +132,12 @@ export default function ChatView() {
     if (!content || isStreaming) return;
     sendMessage(content);
     setDraft("");
+    // Revoke blob URLs for attached files before clearing state.
+    attachedFiles.forEach((f) => {
+      if (f.previewUrl) {
+        URL.revokeObjectURL(f.previewUrl);
+      }
+    });
     setAttachedFiles([]);
   };
 
