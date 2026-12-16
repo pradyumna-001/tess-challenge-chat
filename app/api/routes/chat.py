@@ -40,6 +40,7 @@ from app.db.session import get_db
 from app.graph.checkpointer import build_state
 from app.graph.nodes import llm_stream
 from app.graph.state import AgentState
+from app.services.title import apply_title_after_first_reply, provisional_title
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -60,9 +61,13 @@ class ConversationOut(BaseModel):
 
 
 async def _ensure_conversation(
-    db: AsyncSession, user_id: str, conversation_id: str
+    db: AsyncSession, user_id: str, conversation_id: str, provisional_title: str | None = None
 ) -> str:
     """Return an existing conversation id, or create one when ``new``.
+
+    When creating, sets a provisional title derived from the first user
+    message so the list never shows "Conversa sem título" after the first
+    exchange (issue #67, M5-15).
 
     Locks the conversation row (``FOR UPDATE``) for the duration of the
     transaction so concurrent messages to the same conversation serialize and
@@ -70,7 +75,11 @@ async def _ensure_conversation(
     ``(conversation_id, order_number)`` constraint).
     """
     if conversation_id == "new":
-        conv = Conversation(user_id=user_id, title=None)
+        conv = Conversation(
+            user_id=user_id,
+            title=provisional_title,
+            title_source="provisional",
+        )
         db.add(conv)
         await db.flush()
         return str(conv.id)
@@ -181,7 +190,12 @@ async def send_message(
     correlation_id = getattr(request.state, "correlation_id", None)
     user_id = str(current_user.id)
     is_new = conversation_id == "new"
-    conv_id = await _ensure_conversation(db, user_id, conversation_id)
+
+    # Provisional title derived from the user message, set immediately so
+    # the list never shows "Conversa sem título" (issue #67, M5-15).
+    prov_title = provisional_title(body.content) if is_new else None
+
+    conv_id = await _ensure_conversation(db, user_id, conversation_id, prov_title)
 
     # Persist the user's message before generation (never lost on failure).
     await _save_message(db, conv_id, "user", body.content)
@@ -220,6 +234,19 @@ async def send_message(
         # the turn is durable even if the client disconnects mid-stream.
         if full_response and not error:
             await _save_message(db, conv_id, "assistant", full_response)
+
+            # After the FIRST assistant reply of a NEW conversation, asynchronously
+            # generate a 3-6 word title. Never blocks or delays the reply.
+            if is_new:
+                asyncio.create_task(
+                    apply_title_after_first_reply(
+                        conversation_id=conv_id,
+                        user_id=user_id,
+                        user_message=body.content,
+                        assistant_message=full_response,
+                        correlation_id=correlation_id or "",
+                    )
+                )
         await _audit(
             db,
             "message_completed",
