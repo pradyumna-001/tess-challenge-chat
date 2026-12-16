@@ -53,3 +53,25 @@ describe("parseSSEStream token deltas with newlines", () => {
     expect(events[0]).toEqual({ type: "token", data: " do Brasil" });
   });
 });
+
+describe("parseSSEStream deltas starting with newlines", () => {
+  it("keeps continuation lines when the delta starts with a newline", async () => {
+    const events = await collect([
+      "event: token\ndata: \n- Aumenta a disposição\n\n",
+      "event: done\ndata: {\"latency_ms\": 5}\n\n",
+    ]);
+    expect(events[0]).toEqual({ type: "token", data: "\n- Aumenta a disposição" });
+  });
+
+  it("keeps a delta that is only a newline plus text split across chunks", async () => {
+    const events = await collect([
+      "event: token\ndata: ```python\ndef soma(a, b):\n",
+      "    return a + b\n```\n\n",
+      "event: done\ndata: {\"latency_ms\": 5}\n\n",
+    ]);
+    expect(events[0]).toEqual({
+      type: "token",
+      data: "```python\ndef soma(a, b):\n    return a + b\n```",
+    });
+  });
+});
