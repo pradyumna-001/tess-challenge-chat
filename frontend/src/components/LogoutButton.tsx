@@ -13,7 +13,7 @@ export default function LogoutButton() {
   }
 
   return (
-    <button type="button" onClick={handleLogout}>
+    <button type="button" onClick={handleLogout} className="btn btn--ghost">
       Sair
     </button>
   );

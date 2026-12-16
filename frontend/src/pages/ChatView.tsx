@@ -98,64 +98,46 @@ export default function ChatView() {
 
   if (historyLoading) {
     return (
-      <div style={{ padding: "2rem", textAlign: "center" }}>
-        Carregando histórico…
-      </div>
+      <main className="page page--centered">
+        <div className="streaming-indicator">
+          <span className="streaming-indicator__dots" aria-hidden="true">
+            <span className="streaming-indicator__dot"></span>
+            <span className="streaming-indicator__dot"></span>
+            <span className="streaming-indicator__dot"></span>
+          </span>
+          <span>Carregando histórico…</span>
+        </div>
+      </main>
     );
   }
 
   if (historyError) {
     return (
-      <div style={{ padding: "2rem", textAlign: "center", color: "#c00" }}>
-        {historyError}
-      </div>
+      <main className="page page--centered">
+        <div role="alert" className="alert alert--error">
+          {historyError}
+        </div>
+      </main>
     );
   }
 
   return (
-    <div style={{ padding: "2rem", maxWidth: "800px", margin: "0 auto" }}>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: "1rem",
-        }}
-      >
+    <main className="page" style={{ flex: 1, display: "flex", flexDirection: "column" }}>
+      <header className="header">
         <button
           onClick={() => navigate("/conversations")}
           aria-label="Voltar às conversas"
-          style={{
-            textAlign: "left",
-            background: "none",
-            border: "none",
-            color: "#666",
-            cursor: "pointer",
-            fontSize: "0.95rem",
-            padding: 0,
-          }}
+          className="btn btn--ghost"
         >
           ← Conversas
         </button>
         <LogoutButton />
-      </div>
+      </header>
 
       {error && (
-        <div
-          role="alert"
-          style={{
-            padding: "0.75rem",
-            background: "#fee",
-            border: "1px solid #c00",
-            color: "#c00",
-            marginBottom: "1rem",
-            display: "flex",
-            alignItems: "center",
-            gap: "0.5rem",
-          }}
-        >
+        <div role="alert" className="alert alert--error mb-4">
           {error}
-          <button onClick={clearError} aria-label="Fechar erro" style={{ marginLeft: "auto" }}>
+          <button onClick={clearError} aria-label="Fechar erro" className="btn btn--ghost" style={{ marginLeft: "auto" }}>
             Dispensar
           </button>
         </div>
@@ -163,17 +145,9 @@ export default function ChatView() {
 
       <div
         aria-live="polite"
-        style={{
-          border: "1px solid #ddd",
-          borderRadius: "8px",
-          padding: "1rem",
-          height: "400px",
-          overflowY: "auto",
-          display: "flex",
-          flexDirection: "column",
-          gap: "0.75rem",
-          marginBottom: "1rem",
-        }}
+        className="message-list"
+        role="log"
+        aria-label="Histórico da conversa"
       >
         {showWelcome ? (
           <WelcomeState
@@ -186,59 +160,53 @@ export default function ChatView() {
             {messages.map((msg, i) => (
               <div
                 key={i}
-                style={{
-                  padding: "0.5rem 0.75rem",
-                  borderRadius: "8px",
-                  maxWidth: "80%",
-                  alignSelf:
-                    msg.role === "user" ? "flex-end" : "flex-start",
-                  background:
-                    msg.role === "user" ? "#0066cc" : "#f0f0f0",
-                  color: msg.role === "user" ? "#fff" : "#000",
-                }}
+                className={`message ${msg.role === "user" ? "message--user" : "message--assistant"}`}
+                role={msg.role === "user" ? "article" : "article"}
+                aria-label={msg.role === "user" ? "Sua mensagem" : "Resposta do assistente"}
               >
                 {msg.content}
               </div>
             ))}
             {isStreaming && (
-              <div style={{ alignSelf: "flex-start", fontStyle: "italic", color: "#666" }}>
-                Digitando…
+              <div className="message message--streaming" aria-live="polite" aria-label="Digitando">
+                <span className="streaming-indicator" style={{ padding: "var(--space-2) var(--space-4)" }}>
+                  <span className="streaming-indicator__dots" aria-hidden="true">
+                    <span className="streaming-indicator__dot"></span>
+                    <span className="streaming-indicator__dot"></span>
+                    <span className="streaming-indicator__dot"></span>
+                  </span>
+                  <span>Digitando…</span>
+                </span>
               </div>
             )}
           </>
         )}
       </div>
 
-      <form
-        onSubmit={handleSubmit}
-        style={{ display: "flex", gap: "0.5rem" }}
-      >
-        <input
-          type="text"
-          placeholder="Escreva uma mensagem…"
-          value={draft}
-          onChange={(event) => setDraft(event.currentTarget.value)}
-          disabled={isStreaming}
-          autoFocus
-          style={{
-            flex: 1,
-            padding: "0.6rem",
-            fontSize: "1rem",
-          }}
-        />
+      <form onSubmit={handleSubmit} className="composer" role="search">
+        <div className="composer__input-wrapper">
+          <input
+            type="text"
+            placeholder="Escreva uma mensagem…"
+            value={draft}
+            onChange={(event) => setDraft(event.currentTarget.value)}
+            disabled={isStreaming}
+            autoFocus
+            className="composer__input"
+            aria-label="Escreva uma mensagem"
+          />
+        </div>
         <button
           type="submit"
           aria-label={isStreaming ? "Enviando mensagem…" : "Enviar mensagem"}
           disabled={isStreaming || !draft.trim()}
-          style={{
-            padding: "0.6rem 1.2rem",
-            fontSize: "1rem",
-            cursor: "pointer",
-          }}
+          className="composer__send"
         >
-          {isStreaming ? "Enviando…" : "Enviar"}
+          <svg className="composer__send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/>
+          </svg>
         </button>
       </form>
-    </div>
+    </main>
   );
 }
