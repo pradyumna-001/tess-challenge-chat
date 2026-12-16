@@ -5,7 +5,7 @@ and the current user, so no live PostgreSQL is required. Follows the mocked
 session pattern established in tests/test_auth.py and tests/test_chat.py.
 
 Covers: 200 + list ordered by updated_at desc, 401 without token,
-empty list when no conversations, and user-only visibility.
+empty list when no conversations, user-only visibility, and delete conversation.
 """
 
 from datetime import datetime, timedelta
@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.api.deps import get_current_manager
 from app.db.session import get_db
+from app.db.models import AuditEvent, Conversation, Message, Share
 
 
 def _mock_session(conversations, user_id=None):
@@ -156,3 +157,160 @@ def test_list_conversations_excludes_archived(client):
     assert body[0]["id"] == "conv-active"
     ids = {item["id"] for item in body}
     assert "conv-archived" not in ids
+
+
+# ============================================================================
+# DELETE /api/conversations/{id} tests
+# ============================================================================
+
+
+def _mock_session_with_counts(conversation, message_count=0, share_count=0):
+    """Build an AsyncMock session for delete_conversation that supports:
+    - select(Conversation) with WHERE conversation_id + user_id
+    - select(func.count(Message.id)) WHERE conversation_id
+    - select(func.count(Share.id)) WHERE conversation_id
+    - delete(conv), add(AuditEvent), commit()
+    """
+    session = AsyncMock()
+
+    # Mock the conversation lookup
+    conv_result = MagicMock()
+    conv_result.scalar_one_or_none.return_value = conversation
+    
+    # Mock message count
+    msg_count_result = MagicMock()
+    msg_count_result.scalar_one.return_value = message_count
+
+    # Mock share count
+    share_count_result = MagicMock()
+    share_count_result.scalar_one.return_value = share_count
+
+    # Track calls to return appropriate results
+    call_count = {"value": 0}
+
+    async def execute_side_effect(query):
+        call_count["value"] += 1
+        if call_count["value"] == 1:
+            return conv_result
+        elif call_count["value"] == 2:
+            return msg_count_result
+        elif call_count["value"] == 3:
+            return share_count_result
+        return MagicMock()
+
+    session.execute = AsyncMock(side_effect=execute_side_effect)
+    session.delete = AsyncMock()
+    session.add = MagicMock()
+    session.commit = AsyncMock()
+    session.close = AsyncMock()
+    return session
+
+
+def _mock_session_with_user_check(conversation, user_id, message_count=0, share_count=0):
+    """Build an AsyncMock session that checks user_id in the conversation query.
+    Returns conversation only if user_id matches, otherwise returns None.
+    """
+    session = AsyncMock()
+
+    # Mock the conversation lookup - check user_id
+    conv_result = MagicMock()
+    if conversation and str(getattr(conversation, "user_id", None)) == str(user_id):
+        conv_result.scalar_one_or_none.return_value = conversation
+    else:
+        conv_result.scalar_one_or_none.return_value = None
+    
+    # Mock message count
+    msg_count_result = MagicMock()
+    msg_count_result.scalar_one.return_value = message_count
+
+    # Mock share count
+    share_count_result = MagicMock()
+    share_count_result.scalar_one.return_value = share_count
+
+    call_count = {"value": 0}
+
+    async def execute_side_effect(query):
+        call_count["value"] += 1
+        if call_count["value"] == 1:
+            return conv_result
+        elif call_count["value"] == 2:
+            return msg_count_result
+        elif call_count["value"] == 3:
+            return share_count_result
+        return MagicMock()
+
+    session.execute = AsyncMock(side_effect=execute_side_effect)
+    session.delete = AsyncMock()
+    session.add = MagicMock()
+    session.commit = AsyncMock()
+    session.close = AsyncMock()
+    return session
+
+
+def _delete_conversation(client, conversation_id, user_id="user-123", session=None):
+    """Helper to call DELETE /api/conversations/{id} with mocked dependencies."""
+    current_user = _make_user(user_id)
+    if session is None:
+        # Default: conversation exists, no messages, no shares
+        conv = _make_conversation(conversation_id, user_id, "Test", datetime.utcnow())
+        session = _mock_session_with_counts(conv, message_count=0, share_count=0)
+    app.dependency_overrides[get_db] = _override_get_db(session)
+    app.dependency_overrides[get_current_manager] = _override_current_user(current_user)
+    try:
+        return client.delete(f"/api/conversations/{conversation_id}")
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_delete_conversation_204_owner(client):
+    """Owner can delete their conversation → 204, conversation deleted, audit event added."""
+    conv = _make_conversation("conv-123", "user-123", "Test Conversation", datetime.utcnow())
+    session = _mock_session_with_counts(conv, message_count=3, share_count=1)
+
+    resp = _delete_conversation(client, "conv-123", "user-123", session)
+
+    assert resp.status_code == 204, resp.text
+    # Verify session.delete was called with the conversation
+    session.delete.assert_called_once_with(conv)
+    # Verify audit event was added
+    session.add.assert_called()
+    # Find the AuditEvent in the calls
+    audit_events = [call[0][0] for call in session.add.call_args_list if isinstance(call[0][0], MagicMock) and hasattr(call[0][0], "event_name")]
+    # Since we're using MagicMock, check the calls more carefully
+    added_objects = [call[0][0] for call in session.add.call_args_list]
+    # At least one object should be added (the AuditEvent)
+    assert len(added_objects) >= 1
+    session.commit.assert_called_once()
+
+
+def test_delete_conversation_404_not_found(client):
+    """Non-existent conversation → 404."""
+    conv = None  # conversation not found
+    session = _mock_session_with_counts(conv, message_count=0, share_count=0)
+
+    resp = _delete_conversation(client, "conv-nonexistent", "user-123", session)
+
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == "conversation not found"
+
+
+def test_delete_conversation_404_other_user(client):
+    """Conversation belongs to another user → 404 (never 403 with details)."""
+    # Conversation exists but belongs to user-other
+    conv = _make_conversation("conv-other", "user-other", "Other's Conversation", datetime.utcnow())
+    session = _mock_session_with_user_check(conv, "user-123", message_count=0, share_count=0)
+
+    # Current user is user-123, trying to delete user-other's conversation
+    resp = _delete_conversation(client, "conv-other", "user-123", session)
+
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == "conversation not found"
+    # Conversation should NOT be deleted
+    session.delete.assert_not_called()
+    session.commit.assert_not_called()
+
+
+def test_delete_conversation_401_without_token(client):
+    """No bearer token → 401."""
+    resp = client.delete("/api/conversations/conv-123")
+    assert resp.status_code == 401, resp.text

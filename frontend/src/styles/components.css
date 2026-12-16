@@ -481,8 +481,89 @@
   color: var(--color-primary);
 }
 
+.conversation-item__actions {
+  flex-shrink: 0;
+  display: flex;
+  gap: var(--space-2);
+}
+
 /* ============================================================================
-   12. EMPTY STATE
+   12. MODAL / CONFIRMATION DIALOG
+   ============================================================================ */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background-color: var(--color-modal-backdrop);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  z-index: var(--z-modal);
+  animation: modal-fade-in 150ms ease-out;
+}
+
+@keyframes modal-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.modal {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  padding: var(--space-6);
+  max-width: 400px;
+  width: 100%;
+  box-shadow: var(--shadow-lg);
+  animation: modal-slide-in 150ms ease-out;
+}
+
+@keyframes modal-slide-in {
+  from { opacity: 0; transform: translateY(-16px) scale(0.95); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.modal--confirm {
+  text-align: center;
+}
+
+.modal__title {
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  color: var(--color-ink);
+  margin: 0 0 var(--space-3);
+}
+
+.modal__text {
+  font-size: var(--text-base);
+  color: var(--color-muted);
+  line-height: var(--leading-relaxed);
+  margin: 0 0 var(--space-6);
+}
+
+.modal__actions {
+  display: flex;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
+.btn--danger {
+  background-color: var(--color-error);
+  color: #FFFFFF;
+}
+
+.btn--danger:hover:not(:disabled) {
+  background-color: var(--color-error-hover);
+}
+
+.btn--danger:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--color-error-focus-ring);
+}
+
+/* ============================================================================
+   13. EMPTY STATE
    ============================================================================ */
 .empty-state {
   display: flex;

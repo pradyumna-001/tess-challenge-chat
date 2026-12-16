@@ -1,7 +1,7 @@
 /**
  * Component tests for `ChatList` (`src/pages/ChatList.tsx`).
  *
- * `apiClient` and `createConversation` are mocked; `useNavigate` is mocked.
+ * `apiClient`, `createConversation`, and `deleteConversation` are mocked; `useNavigate` is mocked.
  * A real `QueryClient` is provided so TanStack Query works as in production.
  */
 
@@ -10,7 +10,7 @@ import { render, screen, fireEvent, act, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import ChatList from "../../src/pages/ChatList";
-import { apiClient, createConversation } from "../../src/api/client";
+import { apiClient, createConversation, deleteConversation } from "../../src/api/client";
 
 const navigateMock = vi.fn();
 
@@ -25,6 +25,7 @@ vi.mock("react-router-dom", async (importOriginal) => {
 vi.mock("../../src/api/client", () => ({
   apiClient: vi.fn(),
   createConversation: vi.fn(),
+  deleteConversation: vi.fn(),
 }));
 
 const queryClient = new QueryClient({
@@ -37,6 +38,7 @@ beforeEach(() => {
   navigateMock.mockClear();
   vi.mocked(apiClient).mockClear();
   vi.mocked(createConversation).mockClear();
+  vi.mocked(deleteConversation).mockClear();
   queryClient.clear();
   // Default: conversations list is empty.
   vi.mocked(apiClient).mockResolvedValue(

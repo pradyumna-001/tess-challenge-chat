@@ -285,3 +285,23 @@ export async function* fetchHistory(
 
   yield* parseSSEStream(response);
 }
+
+/**
+ * Delete a conversation owned by the current user.
+ * Returns 204 on success. Throws on error (401, 404, etc.).
+ */
+export async function deleteConversation(conversationId: string): Promise<void> {
+  const response = await apiClient(`/api/conversations/${conversationId}`, {
+    method: "DELETE",
+  });
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new Error("unauthorized");
+    }
+    if (response.status === 404) {
+      throw new Error("conversation not found");
+    }
+    throw new Error(`Failed to delete conversation: ${response.status}`);
+  }
+}
