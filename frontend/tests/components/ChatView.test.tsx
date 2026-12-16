@@ -1,0 +1,162 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import ChatView from "../../src/pages/ChatView";
+import {
+  fetchHistory,
+  streamChat,
+  type SSEEvent,
+} from "../../src/api/client";
+
+vi.mock("../../src/api/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/api/client")>();
+  return {
+    ...actual,
+    fetchHistory: vi.fn(),
+    streamChat: vi.fn(),
+  };
+});
+
+async function* emptyHistory(): AsyncGenerator<SSEEvent> {
+  yield { type: "done", data: { latency_ms: 0 } };
+}
+
+function renderChatView() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/conv-1"]}>
+        <nav>
+          <Link to="/chat/conv-2">Outra conversa</Link>
+          <Link to="/chat/conv-1">Conversa inicial</Link>
+        </nav>
+        <Routes>
+          <Route path="/chat/:id" element={<ChatView />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+beforeEach(() => {
+  vi.mocked(fetchHistory).mockReset().mockImplementation(emptyHistory);
+  vi.mocked(streamChat).mockReset();
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("ChatView", () => {
+  it("enables Send as the draft changes and streams successive messages on Enter", async () => {
+    let startFirstStream: () => void = () => {};
+    const firstStreamStarted = new Promise<void>((resolve) => {
+      startFirstStream = resolve;
+    });
+    let continueFirstStream: () => void = () => {};
+    const firstTokenGate = new Promise<void>((resolve) => {
+      continueFirstStream = resolve;
+    });
+    let continueCompletion: () => void = () => {};
+    const completionGate = new Promise<void>((resolve) => {
+      continueCompletion = resolve;
+    });
+
+    vi.mocked(streamChat).mockImplementation(async function* (_id, content) {
+      if (content === "Minha pergunta") {
+        startFirstStream();
+        await firstTokenGate;
+        yield { type: "token", data: "Resposta " };
+        await completionGate;
+        yield { type: "token", data: "completa" };
+      } else {
+        yield { type: "token", data: "Segunda resposta" };
+      }
+      yield { type: "done", data: { latency_ms: 1 } };
+    });
+
+    const user = userEvent.setup();
+    renderChatView();
+    const input = await screen.findByPlaceholderText(/escreva uma mensagem/i);
+    const sendButton = screen.getByRole("button", { name: "Enviar mensagem" });
+
+    expect(sendButton).toBeDisabled();
+    await user.type(input, "Minha pergunta");
+    expect(sendButton).toBeEnabled();
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByText("Minha pergunta")).toBeInTheDocument();
+    await firstStreamStarted;
+    expect(screen.queryByText(/Resposta/)).not.toBeInTheDocument();
+    expect(screen.getByText(/digitando/i)).toBeInTheDocument();
+
+    continueFirstStream();
+    expect(await screen.findByText("Resposta")).toBeInTheDocument();
+    expect(screen.getByText(/digitando/i)).toBeInTheDocument();
+    expect(streamChat).toHaveBeenCalledWith(
+      "conv-1",
+      "Minha pergunta",
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+
+    continueCompletion();
+    expect(await screen.findByText("Resposta completa")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText(/digitando/i)).not.toBeInTheDocument();
+      expect(sendButton).toBeDisabled();
+    });
+
+    await user.type(input, "Segunda pergunta");
+    expect(sendButton).toBeEnabled();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("Segunda pergunta")).toBeInTheDocument();
+    expect(await screen.findByText("Segunda resposta")).toBeInTheDocument();
+    expect(streamChat).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders a legible stream error without leaving the conversation", async () => {
+    vi.mocked(streamChat).mockImplementation(async function* () {
+      yield { type: "error", data: { message: "Falha temporária no stream." } };
+    });
+
+    const user = userEvent.setup();
+    renderChatView();
+    const input = await screen.findByPlaceholderText(/escreva uma mensagem/i);
+    await user.type(input, "Minha pergunta");
+    await user.click(screen.getByRole("button", { name: "Enviar mensagem" }));
+
+    expect(
+      await screen.findByRole("alert")
+    ).toHaveTextContent("Falha temporária no stream.");
+    expect(screen.getByText("Minha pergunta")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/escreva uma mensagem/i)).toBeInTheDocument();
+  });
+
+  it("replays persisted history after switching conversations and returning", async () => {
+    vi.mocked(fetchHistory).mockImplementation(async function* (conversationId) {
+      yield {
+        type: "message",
+        data: { role: "assistant", content: `Histórico ${conversationId}` },
+      };
+      yield { type: "done", data: { latency_ms: 0 } };
+    });
+
+    const user = userEvent.setup();
+    renderChatView();
+    expect(await screen.findByText("Histórico conv-1")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: "Outra conversa" }));
+    expect(await screen.findByText("Histórico conv-2")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: "Conversa inicial" }));
+    expect(await screen.findByText("Histórico conv-1")).toBeInTheDocument();
+    expect(fetchHistory).toHaveBeenNthCalledWith(1, "conv-1");
+    expect(fetchHistory).toHaveBeenNthCalledWith(2, "conv-2");
+    expect(fetchHistory).toHaveBeenNthCalledWith(3, "conv-1");
+  });
+});
