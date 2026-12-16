@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useChat } from "../hooks/useChat";
 import { fetchHistory, Message } from "../api/client";
@@ -17,7 +17,6 @@ import LogoutButton from "../components/LogoutButton";
 export default function ChatView() {
   const { id: conversationId } = useParams();
   const navigate = useNavigate();
-  const inputRef = useRef<HTMLInputElement>(null);
 
   const {
     messages,
@@ -30,6 +29,7 @@ export default function ChatView() {
 
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
 
   // Load persisted history on mount / conversation change.
   useEffect(() => {
@@ -77,10 +77,10 @@ export default function ChatView() {
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const input = inputRef.current;
-    if (!input || !input.value.trim()) return;
-    sendMessage(input.value.trim());
-    input.value = "";
+    const content = draft.trim();
+    if (!content || isStreaming) return;
+    sendMessage(content);
+    setDraft("");
   };
 
   if (historyLoading) {
@@ -129,6 +129,7 @@ export default function ChatView() {
 
       {error && (
         <div
+          role="alert"
           style={{
             padding: "0.75rem",
             background: "#fee",
@@ -190,9 +191,10 @@ export default function ChatView() {
         style={{ display: "flex", gap: "0.5rem" }}
       >
         <input
-          ref={inputRef}
           type="text"
           placeholder="Escreva uma mensagem…"
+          value={draft}
+          onChange={(event) => setDraft(event.currentTarget.value)}
           disabled={isStreaming}
           autoFocus
           style={{
@@ -204,7 +206,7 @@ export default function ChatView() {
         <button
           type="submit"
           aria-label={isStreaming ? "Enviando mensagem…" : "Enviar mensagem"}
-          disabled={isStreaming || !inputRef.current?.value.trim()}
+          disabled={isStreaming || !draft.trim()}
           style={{
             padding: "0.6rem 1.2rem",
             fontSize: "1rem",
