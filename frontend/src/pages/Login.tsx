@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiClient, setToken, jsonBody } from "../api/client";
+import logoMark from "../assets/logo-mark.svg";
 
 export default function Login() {
   const navigate = useNavigate();
@@ -45,7 +46,7 @@ export default function Login() {
   return (
     <main className="page page--centered">
       <section className="login-card" aria-labelledby="login-title">
-        <img className="login-card__logo" src="/logo-mark.svg" alt="" aria-hidden="true" width="72" height="72" />
+        <img className="login-card__logo" src={logoMark} alt="" aria-hidden="true" width="72" height="72" />
         <h1 id="login-title" className="login-card__title">Entrar — Trilha</h1>
 
         {error && (

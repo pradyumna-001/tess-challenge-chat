@@ -1,4 +1,5 @@
 import { MouseEvent } from "react";
+import welcomeHills from "../assets/welcome-hills.svg";
 
 export interface StarterPrompt {
   label: string;
@@ -69,7 +70,7 @@ export function WelcomeState({
     <div className="empty-state" role="region" aria-label="Boas-vindas">
       <img
         className="empty-state__art"
-        src="/welcome-hills.svg"
+        src={welcomeHills}
         alt=""
         aria-hidden="true"
         width="1200"

@@ -27,7 +27,7 @@ describe("WelcomeState", () => {
 
     const art = container.querySelector(".empty-state__art");
     expect(art).not.toBeNull();
-    expect(art).toHaveAttribute("src", "/welcome-hills.svg");
+    expect(art?.getAttribute("src")).toContain("welcome-hills");
     expect(art).toHaveAttribute("aria-hidden", "true");
   });
 

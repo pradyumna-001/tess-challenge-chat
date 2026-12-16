@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { apiClient, createConversation, deleteConversation, Conversation } from "../api/client";
 import LogoutButton from "../components/LogoutButton";
+import logoMark from "../assets/logo-mark.svg";
+import heroTrail from "../assets/hero-trail.svg";
 
 /**
  * ChatList — lists the current user's conversations and lets them create
@@ -93,7 +95,7 @@ export default function ChatList() {
     <main className="page">
       <header className="header">
         <div className="header__brand">
-          <img className="header__logo" src="/logo-mark.svg" alt="" aria-hidden="true" width="40" height="40" />
+          <img className="header__logo" src={logoMark} alt="" aria-hidden="true" width="40" height="40" />
           <h1 className="header__title">Trilha — Suas conversas</h1>
         </div>
         <div className="header__actions">
@@ -112,7 +114,7 @@ export default function ChatList() {
         </div>
         <img
           className="hero-banner__art"
-          src="/hero-trail.svg"
+          src={heroTrail}
           alt=""
           aria-hidden="true"
           width="1400"
