@@ -351,8 +351,10 @@ export default function ChatView() {
               );
             })}
             {lastCancelled && !isStreaming && (
-              <div className="message message--cancelled" role="status" style={{ padding: "var(--space-2) var(--space-4)", color: "var(--color-text-muted, inherit)", fontSize: "0.875em" }}>
-                Geração interrompida — a resposta parcial acima foi mantida.
+              <div className="message message--cancelled" role="status" style={{ padding: "var(--space-2) var(--space-4)", color: "var(--color-muted)", fontSize: "0.875em" }}>
+                {messages.length > 0 && messages[messages.length - 1].role === "assistant" && messages[messages.length - 1].content
+                  ? "Geração interrompida — a resposta parcial acima foi mantida."
+                  : "Geração interrompida."}
               </div>
             )}
             {/* Show typing indicator only when streaming but no assistant message yet (first token) */}
