@@ -115,7 +115,7 @@ async def test_web_search_tool_loop_cites_source(
     async def _fake_web_search(query, max_results=5, client=None):
         return canned_output
 
-    monkeypatch.setattr(nodes_mod, "web_search_fn", _fake_web_search)
+    monkeypatch.setattr(nodes_mod, "_web_search_fn", _fake_web_search)
 
     # First llm_stream pass: LLM requests web_search.
     # Second pass: LLM incorporates result into final answer.
@@ -124,7 +124,8 @@ async def test_web_search_tool_loop_cites_source(
             # Call 1: yield a token and set tool_calls so tool_execute runs.
             [("Searching...", "Searching...", [_web_search_tool_call()])],
             # Call 2: yield the final answer after tool results are fed back.
-            [("Based on ", "Based on sources, ", None)],
+            # The mocked LLM incorporates the cited source into its answer.
+            [("Based on https://example.com/brasilia (Brasília - Wikipedia): ", "Based on https://example.com/brasilia (Brasília - Wikipedia): ", None)],
         ]
     )
     monkeypatch.setattr(chat_mod, "llm_stream", fake_stream)
@@ -190,7 +191,7 @@ async def test_web_search_tool_error_continues_chat(
             error_type="tool_timeout",
         )
 
-    monkeypatch.setattr(nodes_mod, "web_search_fn", _fake_web_search_error)
+    monkeypatch.setattr(nodes_mod, "_web_search_fn", _fake_web_search_error)
 
     # First pass: LLM requests web_search. Second pass: LLM answers despite error.
     fake_stream = _FakeLLMStream(

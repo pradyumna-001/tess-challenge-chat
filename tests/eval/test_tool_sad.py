@@ -66,7 +66,7 @@ async def test_tool_sad_path_timeout_fallback_and_audit(db_session, monkeypatch)
             error_type="tool_timeout",
         )
 
-    monkeypatch.setattr(nodes_mod, "web_search_fn", _fake_web_search_timeout)
+    monkeypatch.setattr(nodes_mod, "_web_search_fn", _fake_web_search_timeout)
     monkeypatch.setattr(
         chat_mod,
         "llm_stream",
