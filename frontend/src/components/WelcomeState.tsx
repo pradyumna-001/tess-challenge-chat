@@ -1,4 +1,4 @@
-import { MouseEvent, useState, useEffect } from "react";
+import { MouseEvent } from "react";
 
 export interface StarterPrompt {
   label: string;
@@ -26,15 +26,6 @@ export function WelcomeState({
   onSend,
   isStreaming,
 }: WelcomeStateProps) {
-  const [isMobile, setIsMobile] = useState(false);
-
-  useEffect(() => {
-    const checkMobile = () => setIsMobile(window.innerWidth < 640);
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-    return () => window.removeEventListener("resize", checkMobile);
-  }, []);
-
   const allPrompts: StarterPrompt[] = [
     {
       label: "Pesquisar na internet",
