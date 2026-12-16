@@ -153,6 +153,7 @@ async def _audit(
     correlation_id: str | None,
     status_value: str = "succeeded",
     error_message: str | None = None,
+    tokens_used: int | None = None,
 ):
     """Append an audit event (append-only ledger, M2-04 taxonomy)."""
     db.add(
@@ -163,6 +164,7 @@ async def _audit(
             correlation_id=correlation_id or "",
             status=status_value,
             error_message=error_message,
+            tokens_used=tokens_used,
         )
     )
 
@@ -226,6 +228,7 @@ async def send_message(
             correlation_id,
             status_value="failed" if error else "succeeded",
             error_message=error,
+            tokens_used=state.get("tokens_used"),
         )
         await db.commit()
 
