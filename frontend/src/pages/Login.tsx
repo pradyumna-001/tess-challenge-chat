@@ -45,6 +45,7 @@ export default function Login() {
   return (
     <main className="page page--centered">
       <section className="login-card" aria-labelledby="login-title">
+        <img className="login-card__logo" src="/logo-mark.svg" alt="" aria-hidden="true" width="72" height="72" />
         <h1 id="login-title" className="login-card__title">Entrar — Trilha</h1>
 
         {error && (

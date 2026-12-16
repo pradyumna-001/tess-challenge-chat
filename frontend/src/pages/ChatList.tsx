@@ -92,11 +92,34 @@ export default function ChatList() {
   return (
     <main className="page">
       <header className="header">
-        <h1 className="header__title">Trilha — Suas conversas</h1>
+        <div className="header__brand">
+          <img className="header__logo" src="/logo-mark.svg" alt="" aria-hidden="true" width="40" height="40" />
+          <h1 className="header__title">Trilha — Suas conversas</h1>
+        </div>
         <div className="header__actions">
           <LogoutButton />
         </div>
       </header>
+
+      <section className="hero-banner" aria-label="Apresentação da Trilha">
+        <div className="hero-banner__text">
+          <p className="hero-banner__eyebrow">Trilha</p>
+          <h2 className="hero-banner__title">Cada turno, auditado</h2>
+          <p className="hero-banner__subtitle">
+            Um caminho de conversa que nunca perde o lugar: documentado,
+            estruturado e auditável, do prompt ao waypoint.
+          </p>
+        </div>
+        <img
+          className="hero-banner__art"
+          src="/hero-trail.svg"
+          alt=""
+          aria-hidden="true"
+          width="1400"
+          height="788"
+          loading="lazy"
+        />
+      </section>
 
       {conversations.length === 0 && (
         <div className="empty-state" role="status">
