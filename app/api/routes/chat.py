@@ -35,10 +35,11 @@ from app.db.models import (
     Conversation,
     Message,
     MessagePart,
+    ToolCall,
 )
 from app.db.session import get_db
 from app.graph.checkpointer import build_state
-from app.graph.nodes import llm_stream
+from app.graph.nodes import TOOLS, llm_stream, tool_execute
 from app.graph.state import AgentState
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -117,6 +118,30 @@ async def _save_message(
     db.add(msg)
     await db.flush()
     return msg
+
+
+async def _save_tool_call(
+    db: AsyncSession,
+    conversation_id: str,
+    tool_result: dict[str, Any],
+    message_id: str | None = None,
+) -> None:
+    """Persist a tool call + result for audit reconstruction (ADR 014)."""
+    db.add(
+        ToolCall(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            tool_name=tool_result.get("tool_name", "unknown"),
+            arguments={},
+            result={
+                "content": tool_result.get("content"),
+                "source_url": tool_result.get("source_url"),
+                "title": tool_result.get("title"),
+            },
+            status="failed" if tool_result.get("error") else "succeeded",
+            error_message=tool_result.get("error"),
+        )
+    )
 
 
 async def _load_messages(
@@ -207,12 +232,60 @@ async def send_message(
         full_response = ""
         error: str | None = None
         try:
-            # Real streaming: yield each LLM delta as an SSE `token` as it
-            # arrives. `llm_stream` calls NVIDIA NIM with stream=True.
-            async for delta, accumulated in llm_stream(state):
+            # First LLM pass: stream tokens and collect any tool_calls the
+            # LLM requests (M3 tool loop).
+            tool_calls: list[dict[str, Any]] = []
+            async for delta, accumulated, calls in llm_stream(state, tools=TOOLS):
                 full_response = accumulated
+                tool_calls = calls or []
                 yield _sse("token", delta)
                 await asyncio.sleep(0)
+
+            # If the LLM requested tools, execute them and feed results back
+            # for a final answer pass (single tool round-trip in M3).
+            if tool_calls and not error:
+                state["tool_calls"] = tool_calls
+                executed = await tool_execute(state)
+                tool_results = executed.get("tool_results") or []
+
+                # Persist tool call + result records for audit reconstruction.
+                for tr in tool_results:
+                    await _save_tool_call(db, conv_id, tr)
+                    await _audit(
+                        db,
+                        "tool_call_succeeded" if not tr.get("error") else "tool_call_failed",
+                        conv_id,
+                        user_id,
+                        correlation_id,
+                        status_value="failed" if tr.get("error") else "succeeded",
+                        error_message=tr.get("error"),
+                        tool_name=tr.get("tool_name"),
+                    )
+                await db.commit()
+
+                # Append tool results as tool messages so the LLM can answer
+                # using the cited sources.
+                tool_msg_parts = []
+                for tr in tool_results:
+                    content = tr.get("content") or ""
+                    if tr.get("error"):
+                        content = f"[tool error: {tr['error']}]"
+                    tool_msg_parts.append(
+                        f"[{tr.get('tool_name')}] {content}"
+                    )
+                state["messages"].append(
+                    {"role": "tool", "content": "\n".join(tool_msg_parts)}
+                )
+                state["user_message"] = None
+
+                # Second LLM pass: incorporate tool results into the final
+                # answer, streaming tokens as they arrive.
+                async for delta, accumulated, _calls in llm_stream(
+                    state, tools=TOOLS
+                ):
+                    full_response = accumulated
+                    yield _sse("token", delta)
+                    await asyncio.sleep(0)
         except Exception as exc:  # surface as SSE error
             error = f"stream failed: {exc}"
 

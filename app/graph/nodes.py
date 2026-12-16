@@ -1,11 +1,11 @@
 """LangGraph agent nodes: ``llm_reason`` -> ``tool_execute`` -> ``respond``.
 
-M2 (nucleus): text-only chat. ``llm_stream`` delivers **real token streaming**
-(OpenAI-compatible ``stream=True``) so the client receives deltas as they arrive
-rather than waiting for full generation. ``llm_reason`` consumes the same stream
-and accumulates it for the graph / non-streaming path. Tools (web_search, scrape,
-…) are wired in M3, so ``tool_execute`` is a pass-through for now. The LLM is
-NVIDIA NIM, reached through its OpenAI-compatible endpoint.
+M2 (nucleus): text-only chat. M3 adds real tools (web_search, calculator,
+datetime_now) wired through ``tool_execute``. ``llm_stream`` delivers **real
+token streaming** (OpenAI-compatible ``stream=True``) so the client receives
+deltas as they arrive rather than waiting for full generation. ``llm_reason``
+consumes the same stream and accumulates it for the graph / non-streaming path.
+The LLM is NVIDIA NIM, reached through its OpenAI-compatible endpoint.
 """
 
 from __future__ import annotations
@@ -17,6 +17,27 @@ from openai import AsyncOpenAI
 
 from app.core.config import settings
 from app.graph.state import AgentState
+from app.tools.web_search import WebSearchInput
+from app.tools.web_search import web_search as web_search_fn
+
+# --- Tool registry (OpenAI function-calling schema) -------------------------
+# M3 Tier 1 + Tier 2 tools. Each schema is the Pydantic input schema rendered
+# as a JSON schema so the LLM can request the tool via tool_calls.
+TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "Search the web for current information. Returns "
+            "title, URL, and snippet for each result; cite sources in the answer.",
+            "parameters": WebSearchInput.model_json_schema(),
+        },
+    }
+]
+
+_TOOL_NAME_TO_FN = {
+    "web_search": web_search_fn,
+}
 
 _client = AsyncOpenAI(
     api_key=settings.NVIDIA_API_KEY,
@@ -29,37 +50,72 @@ _MODEL = settings.NVIDIA_MODEL
 async def _stream_completion(
     messages: list[dict[str, Any]],
     client: AsyncOpenAI,
-) -> AsyncGenerator[Tuple[str | None, int | None], None]:
-    """Yield text deltas and final token usage from NVIDIA NIM."""
-    completion = await client.chat.completions.create(
+    tools: list[dict[str, Any]] | None = None,
+) -> AsyncGenerator[Tuple[str | None, int | None, list[dict[str, Any]] | None], None]:
+    """Yield text deltas, final token usage, and tool_call deltas from NVIDIA NIM.
+
+    Each yield is ``(delta_text, total_tokens, tool_call_deltas)``. ``tool_call_deltas``
+    is a list of partial tool_call dicts (OpenAI streaming shape) accumulated
+    across chunks, or ``None`` when this chunk carries no tool_call delta.
+    """
+    create_kwargs: dict[str, Any] = dict(
         model=_MODEL,
         messages=messages,
         stream=True,
         stream_options={"include_usage": True},
         temperature=0.7,
     )
+    if tools:
+        create_kwargs["tools"] = tools
+        create_kwargs["tool_choice"] = "required"
+
+    completion = await client.chat.completions.create(**create_kwargs)
+    # Accumulate tool_call deltas across chunks (indexed by tool_call index).
+    _tool_calls: dict[int, dict[str, Any]] = {}
     async for chunk in completion:
         usage = chunk.usage
         total_tokens = usage.total_tokens if usage is not None else None
         if not chunk.choices:
             if total_tokens is not None:
-                yield None, total_tokens
+                yield None, total_tokens, None
             continue
 
-        delta = chunk.choices[0].delta.content or ""
-        if delta or total_tokens is not None:
-            yield delta or None, total_tokens
+        choice = chunk.choices[0]
+        delta = choice.delta
+
+        text_delta = delta.content or ""
+        tool_call_deltas = None
+        if getattr(delta, "tool_calls", None):
+            for tc in delta.tool_calls:
+                idx = tc.index
+                entry = _tool_calls.setdefault(
+                    idx,
+                    {"id": tc.id, "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                if tc.id:
+                    entry["id"] = tc.id
+                if tc.function:
+                    if tc.function.name:
+                        entry["function"]["name"] = tc.function.name
+                    if tc.function.arguments is not None:
+                        entry["function"]["arguments"] += tc.function.arguments
+            tool_call_deltas = list(_tool_calls.values())
+
+        if text_delta or total_tokens is not None or tool_call_deltas:
+            yield text_delta or None, total_tokens, tool_call_deltas
 
 
 async def llm_stream(
     state: AgentState,
     client: AsyncOpenAI | None = None,
-) -> AsyncGenerator[Tuple[str, str], None]:
+    tools: list[dict[str, Any]] | None = None,
+) -> AsyncGenerator[Tuple[str, str, list[dict[str, Any]] | None], None]:
     """Stream the LLM response token-by-token.
 
-    Yields ``(delta, accumulated)`` pairs so the caller can emit each delta as
-    an SSE ``token`` event in real time. ``accumulated`` after the last yield is
-    the complete response, ready to persist.
+    Yields ``(delta, accumulated, tool_calls)`` so the caller can emit each
+    delta as an SSE ``token`` event in real time and collect any tool_calls the
+    LLM requested. ``accumulated`` after the last yield is the complete
+    response, ready to persist.
 
     ``client`` allows dependency injection in tests (defaults to the module
     NVIDIA NIM client).
@@ -73,13 +129,19 @@ async def llm_stream(
         messages.append({"role": "user", "content": state["user_message"]})
 
     accumulated = ""
-    async for delta, tokens_used in _stream_completion(messages, openai_client):
+    tool_calls: list[dict[str, Any]] = []
+    async for delta, tokens_used, tool_call_deltas in _stream_completion(
+        messages, openai_client, tools=tools
+    ):
         if tokens_used is not None:
             state["tokens_used"] = tokens_used
-        if delta is None:
+        if delta is None and tool_call_deltas is None:
             continue
-        accumulated += delta
-        yield delta, accumulated
+        accumulated += delta or ""
+        if tool_call_deltas is not None:
+            tool_calls = tool_call_deltas
+        state["tool_calls"] = tool_calls
+        yield delta or "", accumulated, tool_calls
 
 
 async def llm_reason(state: AgentState) -> AgentState:
@@ -91,16 +153,17 @@ async def llm_reason(state: AgentState) -> AgentState:
     start = time.perf_counter()
     accumulated = ""
     try:
-        async for _delta, accumulated in llm_stream(state):
+        async for _delta, accumulated, _tool_calls in llm_stream(
+            state, tools=TOOLS
+        ):
             pass
-        # Tool calls are not requested in M2 (no tools registered).
         return {
             **state,
             "response": accumulated,
             "model": _MODEL,
             "tokens_used": state.get("tokens_used"),
             "latency_ms": int((time.perf_counter() - start) * 1000),
-            "next": "respond",
+            "next": "tool_execute" if state.get("tool_calls") else "respond",
             "error": None,
         }
     except Exception as exc:  # surface as a graph error event
@@ -115,24 +178,84 @@ async def llm_reason(state: AgentState) -> AgentState:
 async def tool_execute(state: AgentState) -> AgentState:
     """Execute tool calls requested by the LLM.
 
-    M2: no tools are registered yet (M3). Passes through so the graph still
-    reaches ``respond``. When tools are added, this node runs each tool and
-    appends ``tool_results``.
+    Runs each requested tool against the registered tool registry (M3:
+    ``web_search``). Each call gets a typed result with source citation on
+    success, or a typed error on failure so the chat can continue degraded.
+
+    Appends ``tool_results`` that are fed back to the LLM in the next turn.
     """
     results = []
     for call in state.get("tool_calls") or []:
+        call_id = call.get("id")
+        tool_name = (call.get("function") or {}).get("name", "unknown")
+        raw_args = (call.get("function") or {}).get("arguments", "{}")
+        args = raw_args if isinstance(raw_args, dict) else _parse_args(raw_args)
+
+        if tool_name == "web_search":
+            result = await _run_web_search(args)
+        else:
+            result = {
+                "content": f"tool '{tool_name}' not available in this build",
+                "error": "tool_not_available",
+                "error_type": "tool_not_available",
+            }
+
         results.append(
             {
-                "tool_call_id": call.get("id"),
-                "tool_name": (call.get("function") or {}).get("name", "unknown"),
-                "content": "tool not available in M2",
-                "error": "tool_not_available",
+                "tool_call_id": call_id,
+                "tool_name": tool_name,
+                "content": result.get("content", ""),
+                "error": result.get("error"),
+                "error_type": result.get("error_type"),
+                "source_url": result.get("source_url"),
+                "title": result.get("title"),
             }
         )
     return {
         **state,
         "tool_results": results,
         "next": "respond",
+    }
+
+
+def _parse_args(raw_args: str) -> dict[str, Any]:
+    import json
+
+    try:
+        parsed = json.loads(raw_args)
+        return parsed if isinstance(parsed, dict) else {}
+    except (json.JSONDecodeError, TypeError):
+        return {}
+
+
+async def _run_web_search(args: dict[str, Any]) -> dict[str, Any]:
+    """Run web_search with validation and typed error handling."""
+    query = args.get("query", "")
+    max_results = int(args.get("max_results", 5) or 5)
+    if not isinstance(query, str) or not query.strip():
+        return {
+            "content": "",
+            "error": "web_search requires a non-empty query",
+            "error_type": "tool_invalid_input",
+        }
+    output = await web_search_fn(query.strip(), max_results)
+    if output.error:
+        return {
+            "content": "",
+            "error": output.error,
+            "error_type": output.error_type or "tool_provider_error",
+            "source_url": output.source_url,
+            "title": output.title,
+        }
+    # Build citation-grade content the LLM can reference by title/URL.
+    lines = []
+    for r in output.results:
+        lines.append(f"- {r.title} ({r.url}): {r.content}")
+    content = "\n".join(lines) if lines else "no results"
+    return {
+        "content": content,
+        "source_url": output.source_url,
+        "title": output.title,
     }
 
 
