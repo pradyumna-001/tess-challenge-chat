@@ -30,6 +30,10 @@ export interface UseChatReturn {
   /** Replace the message list (used to hydrate history on mount). */
   setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
   clearError: () => void;
+  /** Cancel the in-flight generation, keeping the partial reply visible. */
+  cancelStream: () => void;
+  /** True when the last generation ended because the user cancelled it. */
+  lastCancelled: boolean;
 }
 
 export function useChat({
@@ -40,10 +44,19 @@ export function useChat({
   const [error, setError] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const cancelRequestedRef = useRef(false);
+  const [lastCancelled, setLastCancelled] = useState(false);
   const mountedRef = useRef(true);
 
   const clearError = useCallback(() => {
     setError(null);
+  }, []);
+
+  /** User-initiated cancel: abort the stream and mark the partial reply. */
+  const cancelStream = useCallback(() => {
+    if (!abortControllerRef.current) return;
+    cancelRequestedRef.current = true;
+    abortControllerRef.current.abort();
   }, []);
 
   /** Abort the in-flight SSE stream, if any, and clear the controller ref. */
@@ -74,6 +87,7 @@ export function useChat({
       const userMessage: Message = { role: "user", content };
       setMessages((prev) => [...prev, userMessage]);
 
+      setLastCancelled(false);
       setIsStreaming(true);
       setError(null);
 
@@ -128,7 +142,12 @@ export function useChat({
         if (abortControllerRef.current !== controller) return;
 
         if (err instanceof Error && err.name === "AbortError") {
-          // Deliberate abort (unmount or new message): no error UI.
+          // Deliberate abort: user cancel keeps the partial reply and
+          // flags it; unmount/new-message aborts stay silent.
+          if (cancelRequestedRef.current) {
+            cancelRequestedRef.current = false;
+            setLastCancelled(true);
+          }
           setIsStreaming(false);
           abortControllerRef.current = null;
           return;
@@ -150,5 +169,7 @@ export function useChat({
     sendMessage,
     setMessages,
     clearError,
+    cancelStream,
+    lastCancelled,
   };
 }

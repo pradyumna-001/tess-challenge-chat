@@ -36,6 +36,8 @@ export default function ChatView() {
     isStreaming,
     error,
     sendMessage,
+    cancelStream,
+    lastCancelled,
     setMessages,
     clearError,
   } = useChat({ conversationId: conversationId ?? "" });
@@ -348,6 +350,11 @@ export default function ChatView() {
                 </div>
               );
             })}
+            {lastCancelled && !isStreaming && (
+              <div className="message message--cancelled" role="status" style={{ padding: "var(--space-2) var(--space-4)", color: "var(--color-text-muted, inherit)", fontSize: "0.875em" }}>
+                Geração interrompida — a resposta parcial acima foi mantida.
+              </div>
+            )}
             {/* Show typing indicator only when streaming but no assistant message yet (first token) */}
             {isStreaming && messages.length > 0 && messages[messages.length - 1].role === "user" && (
               <div className="message message--streaming" aria-live="polite" aria-label="Digitando">
@@ -413,18 +420,29 @@ export default function ChatView() {
             aria-label="Escreva uma mensagem"
           />
         </div>
-        <button
-          type="submit"
-          aria-label={isStreaming ? "Enviando mensagem…" : "Enviar mensagem"}
-          disabled={
-            isStreaming || (!draft.trim() && attachedFiles.length === 0)
-          }
-          className="composer__send"
-        >
-          <svg className="composer__send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/>
-          </svg>
-        </button>
+        {isStreaming ? (
+          <button
+            type="button"
+            aria-label="Parar geração"
+            onClick={cancelStream}
+            className="composer__send composer__send--stop"
+          >
+            <svg className="composer__send-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <rect x="6" y="6" width="12" height="12" rx="2"/>
+            </svg>
+          </button>
+        ) : (
+          <button
+            type="submit"
+            aria-label="Enviar mensagem"
+            disabled={!draft.trim() && attachedFiles.length === 0}
+            className="composer__send"
+          >
+            <svg className="composer__send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/>
+            </svg>
+          </button>
+        )}
       </form>
     </main>
   );
