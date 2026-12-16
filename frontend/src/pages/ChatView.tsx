@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useChat } from "../hooks/useChat";
-import { fetchHistory, deleteConversation, Message } from "../api/client";
+import {
+  fetchHistory,
+  deleteConversation,
+  Message,
+  UploadResult,
+} from "../api/client";
 import LogoutButton from "../components/LogoutButton";
+import { FileUpload } from "../components/FileUpload";
 import { WelcomeState } from "../components/WelcomeState";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 
@@ -36,6 +42,27 @@ export default function ChatView() {
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [attachedFiles, setAttachedFiles] = useState<UploadResult[]>([]);
+
+  const handleFileReady = (file: UploadResult) => {
+    setAttachedFiles((prev) => [...prev, file]);
+    setDraft((prev) => (prev ? `${prev} ` : ""));
+  };
+
+  const handleRemoveFile = (id: string) => {
+    const file = attachedFiles.find((f) => f.id === id);
+    if (file?.previewUrl) {
+      URL.revokeObjectURL(file.previewUrl);
+    }
+    setAttachedFiles((prev) => prev.filter((f) => f.id !== id));
+  };
+
+  const buildMessageContent = (): string => {
+    const attachments = attachedFiles
+      .map((f) => `[Anexo: ${f.filename} (${f.contentType})]`)
+      .join(" ");
+    return `${attachments} ${draft}`.trim() || draft;
+  };
 
   // Enabled capabilities at runtime — chips only show for enabled features.
   // TODO: derive from backend feature flags / user tier when available.
@@ -82,6 +109,12 @@ export default function ChatView() {
 
     return () => {
       cancelled = true;
+      // Revoke blob URLs for any still-attached files on unmount.
+      attachedFiles.forEach((f) => {
+        if (f.previewUrl) {
+          URL.revokeObjectURL(f.previewUrl);
+        }
+      });
     };
   }, [conversationId, setMessages]);
 
@@ -95,10 +128,17 @@ export default function ChatView() {
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const content = draft.trim();
+    const content = buildMessageContent();
     if (!content || isStreaming) return;
     sendMessage(content);
     setDraft("");
+    // Revoke blob URLs for attached files before clearing state.
+    attachedFiles.forEach((f) => {
+      if (f.previewUrl) {
+        URL.revokeObjectURL(f.previewUrl);
+      }
+    });
+    setAttachedFiles([]);
   };
 
   const handleDeleteClick = () => {
@@ -278,6 +318,41 @@ export default function ChatView() {
         )}
       </div>
 
+      <div className="composer__attach">
+        <FileUpload
+          onFileReady={handleFileReady}
+          isStreaming={isStreaming}
+        />
+        {attachedFiles.length > 0 && (
+          <div className="composer__attached" role="list" aria-label="Anexos">
+            {attachedFiles.map((file) => (
+              <div
+                key={file.id}
+                className="composer__attached-item"
+                role="listitem"
+              >
+                {file.contentType.startsWith("image/") ? (
+                  <img src={file.base64} alt={file.filename} className="attached__thumb" />
+                ) : (
+                  <span className="attached__icon">📄</span>
+                )}
+                <span className="attached__name" title={file.filename}>
+                  {file.filename}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleRemoveFile(file.id)}
+                  className="btn btn--ghost btn--small"
+                  aria-label={`Remover anexo ${file.filename}`}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <form onSubmit={handleSubmit} className="composer" role="search">
         <div className="composer__input-wrapper">
           <input
@@ -294,7 +369,9 @@ export default function ChatView() {
         <button
           type="submit"
           aria-label={isStreaming ? "Enviando mensagem…" : "Enviar mensagem"}
-          disabled={isStreaming || !draft.trim()}
+          disabled={
+            isStreaming || (!draft.trim() && attachedFiles.length === 0)
+          }
           className="composer__send"
         >
           <svg className="composer__send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
