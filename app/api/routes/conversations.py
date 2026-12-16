@@ -41,6 +41,20 @@ class ConversationTitleIn(BaseModel):
     title: str
 
 
+class AuditEventOut(BaseModel):
+    id: str
+    event_name: str
+    status: str
+    tool_name: str | None = None
+    model: str | None = None
+    tokens_used: int | None = None
+    cost_cents: int | None = None
+    latency_ms: int | None = None
+    error_message: str | None = None
+    correlation_id: str
+    created_at: datetime
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_conversation(
     body: ConversationIn,
@@ -242,3 +256,52 @@ async def delete_conversation(
     await db.commit()
 
     return None
+
+
+@router.get("/{conversation_id}/audit", response_model=List[AuditEventOut])
+async def get_conversation_audit(
+    conversation_id: str,
+    current_user = Depends(get_current_manager),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the audit trail of one conversation owned by the current user.
+
+    Read-only: emits no audit event of its own. A conversation owned by
+    someone else is indistinguishable from a missing one (404), matching
+    the rename/delete routes.
+    """
+    user_id = str(current_user.id)
+
+    result = await db.execute(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user_id,
+        )
+    )
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="conversation not found",
+        )
+
+    events = await db.execute(
+        select(AuditEvent)
+        .where(AuditEvent.conversation_id == conversation_id)
+        .order_by(AuditEvent.created_at)
+    )
+    return [
+        AuditEventOut(
+            id=str(e.id),
+            event_name=e.event_name,
+            status=e.status,
+            tool_name=e.tool_name,
+            model=e.model,
+            tokens_used=e.tokens_used,
+            cost_cents=e.cost_cents,
+            latency_ms=e.latency_ms,
+            error_message=e.error_message,
+            correlation_id=e.correlation_id,
+            created_at=e.created_at,
+        )
+        for e in events.scalars().all()
+    ]
