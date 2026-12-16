@@ -3,6 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useChat } from "../hooks/useChat";
 import { fetchHistory, Message } from "../api/client";
 import LogoutButton from "../components/LogoutButton";
+import { WelcomeState } from "../components/WelcomeState";
 
 /**
  * ChatView — displays a single conversation and streams assistant responses.
@@ -30,6 +31,10 @@ export default function ChatView() {
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+
+  // Enabled capabilities at runtime — chips only show for enabled features.
+  // TODO: derive from backend feature flags / user tier when available.
+  const enabledCapabilities = new Set<string>(["web", "vision", "pdf", "memory"]);
 
   // Load persisted history on mount / conversation change.
   useEffect(() => {
@@ -74,6 +79,14 @@ export default function ChatView() {
       cancelled = true;
     };
   }, [conversationId, setMessages]);
+
+  // Show welcome state only for new conversations (no messages) after history loads.
+  const showWelcome = !historyLoading && messages.length === 0;
+
+  const handleStarterPrompt = (prompt: string) => {
+    sendMessage(prompt);
+    setDraft("");
+  };
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -162,27 +175,37 @@ export default function ChatView() {
           marginBottom: "1rem",
         }}
       >
-        {messages.map((msg, i) => (
-          <div
-            key={i}
-            style={{
-              padding: "0.5rem 0.75rem",
-              borderRadius: "8px",
-              maxWidth: "80%",
-              alignSelf:
-                msg.role === "user" ? "flex-end" : "flex-start",
-              background:
-                msg.role === "user" ? "#0066cc" : "#f0f0f0",
-              color: msg.role === "user" ? "#fff" : "#000",
-            }}
-          >
-            {msg.content}
-          </div>
-        ))}
-        {isStreaming && (
-          <div style={{ alignSelf: "flex-start", fontStyle: "italic", color: "#666" }}>
-            Digitando…
-          </div>
+        {showWelcome ? (
+          <WelcomeState
+            enabledCapabilities={enabledCapabilities}
+            onSend={handleStarterPrompt}
+            isStreaming={isStreaming}
+          />
+        ) : (
+          <>
+            {messages.map((msg, i) => (
+              <div
+                key={i}
+                style={{
+                  padding: "0.5rem 0.75rem",
+                  borderRadius: "8px",
+                  maxWidth: "80%",
+                  alignSelf:
+                    msg.role === "user" ? "flex-end" : "flex-start",
+                  background:
+                    msg.role === "user" ? "#0066cc" : "#f0f0f0",
+                  color: msg.role === "user" ? "#fff" : "#000",
+                }}
+              >
+                {msg.content}
+              </div>
+            ))}
+            {isStreaming && (
+              <div style={{ alignSelf: "flex-start", fontStyle: "italic", color: "#666" }}>
+                Digitando…
+              </div>
+            )}
+          </>
         )}
       </div>
 
