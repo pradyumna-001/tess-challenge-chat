@@ -142,17 +142,19 @@ async def delete_conversation(
             detail="conversation not found",
         )
 
-    # Count messages before deletion for audit
-    msg_count_result = await db.execute(
-        select(func.count(Message.id)).where(Message.conversation_id == conversation_id)
+    # Count messages and share links in a single query for audit
+    from sqlalchemy import tuple_
+    counts_result = await db.execute(
+        select(
+            func.count(Message.id).label("message_count"),
+            func.count(Share.id).label("share_links_revoked"),
+        ).where(
+            tuple_(Message.conversation_id, Share.conversation_id) == (conversation_id, conversation_id)
+        )
     )
-    message_count = msg_count_result.scalar_one()
-
-    # Count share links before deletion for audit
-    share_count_result = await db.execute(
-        select(func.count(Share.id)).where(Share.conversation_id == conversation_id)
-    )
-    share_links_revoked = share_count_result.scalar_one()
+    counts = counts_result.one()
+    message_count = counts.message_count
+    share_links_revoked = counts.share_links_revoked
 
     # Hard delete the conversation (cascades to messages, parts, documents,
     # tool_calls, compaction_snapshots, shares via ondelete="CASCADE")

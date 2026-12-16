@@ -55,7 +55,7 @@ Implementar `DELETE /api/conversations/{id}` com hard-delete em cascata, auditor
 
 ### Corte se Faltar Tempo
 - **Backend endpoint + list action**: mínimo viável (já implementado)
-- **Chat header delete button**: pode ser cortado se tempo crítico (declara no README)
+- **Chat header delete button**: pode ser cortado se tempo crítico (declara no decision memo / video script)
 - **Modal animação**: simplificar para `alert()` nativo se necessário (não recomendado)
 
 ---

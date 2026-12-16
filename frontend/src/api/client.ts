@@ -296,12 +296,20 @@ export async function deleteConversation(conversationId: string): Promise<void> 
   });
 
   if (!response.ok) {
+    let detail = "";
+    try {
+      const errorBody = await response.json();
+      detail = errorBody.detail || JSON.stringify(errorBody);
+    } catch {
+      detail = await response.text().catch(() => "");
+    }
+
     if (response.status === 401) {
       throw new Error("unauthorized");
     }
     if (response.status === 404) {
-      throw new Error("conversation not found");
+      throw new Error(detail || "conversation not found");
     }
-    throw new Error(`Failed to delete conversation: ${response.status}`);
+    throw new Error(`Failed to delete conversation: ${response.status} ${detail}`);
   }
 }

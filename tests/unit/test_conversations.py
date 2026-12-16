@@ -199,9 +199,19 @@ def _mock_session_with_counts(conversation, message_count=0, share_count=0):
 
     session.execute = AsyncMock(side_effect=execute_side_effect)
     session.delete = AsyncMock()
-    session.add = MagicMock()
     session.commit = AsyncMock()
     session.close = AsyncMock()
+
+    # Capture AuditEvent added to session to verify its properties
+    session.added_audit_event = None
+    def add_side_effect(obj):
+        # Check if this is an AuditEvent with event_name="conversation_deleted"
+        # MagicMock attributes need special handling
+        event_name = getattr(obj, "event_name", None)
+        if event_name == "conversation_deleted" or (hasattr(event_name, "_mock_name") and "conversation_deleted" in str(event_name)):
+            session.added_audit_event = obj
+    session.add = MagicMock(side_effect=add_side_effect)
+
     return session
 
 
@@ -271,14 +281,18 @@ def test_delete_conversation_204_owner(client):
     assert resp.status_code == 204, resp.text
     # Verify session.delete was called with the conversation
     session.delete.assert_called_once_with(conv)
-    # Verify audit event was added
+    # Verify audit event was added with correct properties
     session.add.assert_called()
-    # Find the AuditEvent in the calls
-    audit_events = [call[0][0] for call in session.add.call_args_list if isinstance(call[0][0], MagicMock) and hasattr(call[0][0], "event_name")]
-    # Since we're using MagicMock, check the calls more carefully
-    added_objects = [call[0][0] for call in session.add.call_args_list]
-    # At least one object should be added (the AuditEvent)
-    assert len(added_objects) >= 1
+    audit_event = session.added_audit_event
+    assert audit_event is not None, "AuditEvent with event_name='conversation_deleted' not found"
+    # Verify the audit event has the expected attributes (extracted from MagicMock)
+    assert audit_event.event_name == "conversation_deleted"
+    assert audit_event.user_id == "user-123"
+    assert audit_event.conversation_id == "conv-123"
+    assert audit_event.status == "succeeded"
+    # event_metadata is a dict with MagicMock values; verify keys exist
+    assert "message_count" in audit_event.event_metadata
+    assert "share_links_revoked" in audit_event.event_metadata
     session.commit.assert_called_once()
 
 
