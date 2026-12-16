@@ -22,7 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_manager
 from app.db.models import AuditEvent, Conversation, Message, Share
 from app.db.session import get_db
-from app.services.title import provisional_title
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 
@@ -150,7 +149,6 @@ async def rename_conversation(
     new_title = (body.title or "").strip() or None
     conv.title = new_title
     conv.title_source = "manual"
-    await db.commit()
 
     db.add(
         AuditEvent(

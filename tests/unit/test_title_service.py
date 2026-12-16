@@ -165,8 +165,9 @@ async def test_apply_title_generated_persists_and_audits():
     assert conv.title == "Fotossíntese em plantas"
     assert conv.title_source == "generated"
     assert conv.title_model is not None
-    # commit called (title update + audit)
-    assert session.commit.await_count >= 2
+    # Single atomic commit: title + credit ledger + credit_settled audit +
+    # conversation_titled audit all in one transaction (DDIA cap. 7).
+    assert session.commit.await_count == 1
     # Audit events added
     added = [a for a in session.add.call_args_list]
     event_names = [

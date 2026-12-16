@@ -28,10 +28,11 @@ Sources:
 from __future__ import annotations
 
 import asyncio
-import time
-from typing import Any
+from typing import Optional
 
 from openai import AsyncOpenAI
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.db.models import (
@@ -136,7 +137,7 @@ async def apply_title_after_first_reply(
     user_message: str,
     assistant_message: str,
     correlation_id: str,
-    db: Any = None,
+    db: Optional[AsyncSession] = None,
 ) -> None:
     """Asynchronously generate and persist a title after the first assistant reply.
 
@@ -169,7 +170,7 @@ async def apply_title_after_first_reply(
 
 
 async def _run_title_flow(
-    db: Any,
+    db: AsyncSession,
     conversation_id: str,
     user_id: str,
     user_message: str,
@@ -179,7 +180,7 @@ async def _run_title_flow(
     """Shared logic for apply_title_after_first_reply."""
     try:
         result = await db.execute(
-            __import__("sqlalchemy").select(Conversation).where(
+            select(Conversation).where(
                 Conversation.id == conversation_id,
                 Conversation.user_id == user_id,
             )
@@ -202,8 +203,10 @@ async def _run_title_flow(
             conv.title = generated
             conv.title_source = "generated"
             conv.title_model = _TITLE_MODEL
-            await db.commit()
 
+            # All state changes (title, credit ledger, credit_settled audit,
+            # conversation_titled audit) committed atomically in one transaction
+            # (DDIA cap. 7: no partial credit state, no lost audit).
             db.add(
                 AuditEvent(
                     event_name="conversation_titled",
@@ -239,12 +242,12 @@ async def _run_title_flow(
         # Never let title generation break the conversation.
         try:
             await db.rollback()
-        except Exception:
+        except Exception:  # noqa: S110 — rollback failure is non-fatal
             pass
 
 
 async def _record_title_credit(
-    db: Any,
+    db: AsyncSession,
     conv: Conversation,
     user_id: str,
     conversation_id: str,
