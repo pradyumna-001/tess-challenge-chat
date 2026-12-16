@@ -37,13 +37,22 @@ export function clearToken(): void {
   sessionStorage.removeItem(TOKEN_KEY);
 }
 
-/** Build default headers for an authenticated JSON request. */
+/** Build default headers for an authenticated request.
+ *
+ * When the body is FormData (file uploads), Content-Type is omitted so the
+ * browser sets the multipart boundary. For JSON bodies, Content-Type is
+ * application/json as usual.
+ */
 function authHeaders(init: FetchInit = {}): HeadersInit {
   const token = getToken();
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
     ...(init.headers as Record<string, string>),
   };
+  // Don't set Content-Type for FormData — browser sets multipart boundary.
+  // Otherwise default to application/json unless caller provided one.
+  if (!(init.body instanceof FormData) && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
@@ -369,10 +378,24 @@ function fileToBase64(file: File): Promise<string> {
  * Returns the upload result including the base64 payload ready to attach to
  * a chat message. If the backend endpoint is not yet available, degrades to a
  * client-side result so the frontend can still attach and preview the file.
+ *
+ * ``signal`` allows the caller to abort an in-flight upload (e.g. user
+ * cancels or navigates away). A 30s default timeout prevents a hanging
+ * upload from wedging the composer.
+ *
+ * Uses ``apiClient`` (not raw ``fetch``) so 401 responses clear the token and
+ * dispatch ``auth:unauthorized`` like every other authenticated request.
+ *
+ * The returned ``previewUrl`` (blob URL) is NOT revoked here — the caller
+ * owns it and may still need it for preview after upload settles. Revoke it
+ * when the uploaded file is removed or the component unmounts.
  */
 export async function uploadFile(
   file: File,
-  { onProgress }: { onProgress?: (percent: number) => void } = {}
+  {
+    onProgress,
+    signal,
+  }: { onProgress?: (percent: number) => void; signal?: AbortSignal } = {}
 ): Promise<UploadResult> {
   const validation = isAllowedFile(file);
   if (!validation.ok) {
@@ -387,18 +410,41 @@ export async function uploadFile(
   formData.append("file", file);
   formData.append("base64", base64);
 
-  const token = getToken();
-  const headers: HeadersInit = {};
-  if (token) headers["Authorization"] = `Bearer ${token}`;
+  // 30s default timeout; combine with caller-provided signal if any.
+  const controller =
+    signal || typeof AbortController !== "undefined"
+      ? new AbortController()
+      : undefined;
+  const timeoutId =
+    controller && !signal
+      ? setTimeout(() => controller.abort(), 30_000)
+      : undefined;
+
+  const combinedSignal =
+    signal && controller
+      ? // Combine both signals: abort if either fires.
+        ((() => {
+          const ac = new AbortController();
+          const abort = () => ac.abort();
+          signal.addEventListener("abort", abort, { once: true });
+          controller.signal.addEventListener("abort", abort, { once: true });
+          return ac;
+        })())
+      : signal || controller?.signal;
 
   try {
-    const response = await fetch("/api/upload", {
+    const response = await apiClient("/api/upload", {
       method: "POST",
-      headers,
+      headers: {}, // apiClient sets Authorization; Content-Type omitted for FormData
       body: formData,
+      signal: combinedSignal as AbortSignal | undefined,
     });
 
     if (!response.ok) {
+      // apiClient clears token + dispatches auth:unauthorized on 401.
+      if (response.status === 401) {
+        throw new Error("unauthorized");
+      }
       // Backend upload endpoint not yet implemented (M3-04 is frontend-only).
       // Degrade gracefully so the UI can still attach and preview the file.
       if (response.status === 404) {
@@ -426,8 +472,10 @@ export async function uploadFile(
       previewUrl: data.previewUrl ?? previewUrl,
     };
   } finally {
-    // revoke the object URL once the upload settles to avoid memory leaks
-    setTimeout(() => URL.revokeObjectURL(previewUrl), 0);
+    if (timeoutId) clearTimeout(timeoutId);
+    // NOTE: previewUrl is intentionally NOT revoked here — the caller owns it
+    // and may still need it for preview. Revoke when the file is removed or
+    // the component unmounts.
   }
 }
 

@@ -14,6 +14,7 @@ import {
   clearToken,
   jsonBody,
   apiClient,
+  uploadFile,
   createConversation,
   streamChat,
   fetchHistory,
@@ -32,6 +33,10 @@ beforeEach(() => {
   // Start each test with a clean token and no global stubs leaked.
   sessionStorage.removeItem(TOKEN_KEY);
   vi.unstubAllGlobals();
+
+  // jsdom does not implement URL.createObjectURL; stub it for uploadFile tests.
+  ;(URL as any).createObjectURL = vi.fn(() => "blob:mock-url");
+  ;(URL as any).revokeObjectURL = vi.fn();
 });
 
 afterEach(() => {
@@ -276,11 +281,163 @@ describe("streamChat", () => {
     expect(events[1].data).toBe("world");
   });
 
+  it("preserves leading spaces in token deltas (regression for M2-12)", async () => {
+    // Backend sends tokens with leading spaces to preserve word boundaries.
+    // The parser must NOT trim them away (SSE spec: optional single space after "data:").
+    const frames =
+      'event: token\ndata: A capital\n\n' +
+      'event: token\ndata:  do Brasil\n\n' +
+      'event: token\ndata:  é\n\n' +
+      'event: token\ndata:  Brasília\n\n' +
+      "event: done\ndata: {\"latency_ms\": 120}\n\n";
+    mockFetch(sseResponse([frames]));
+
+    const events: SSEEvent[] = [];
+    for await (const event of streamChat("conv-1", "oi")) {
+      events.push(event);
+    }
+
+    expect(events.map((e) => e.type)).toEqual(["token", "token", "token", "token", "done"]);
+    // Leading spaces preserved: "A capital" + " do Brasil" + " é" + " Brasília"
+    expect(events[0].data).toBe("A capital");
+    expect(events[1].data).toBe(" do Brasil");
+    expect(events[2].data).toBe(" é");
+    expect(events[3].data).toBe(" Brasília");
+    // Concatenated result should have correct spacing
+    const concatenated = events.slice(0, 4).map((e) => e.data as string).join("");
+    expect(concatenated).toBe("A capital do Brasil é Brasília");
+  });
+
+  it("handles token deltas without leading space after 'data:' (SSE spec allows both)", async () => {
+    // SSE spec: "data:<value>" and "data: <value>" are both valid.
+    // Our parser should handle both — removing exactly one leading space if present.
+    const frames =
+      'event: token\ndata:Hello\n\n' +      // no space after colon
+      'event: token\ndata: world\n\n' +     // with space after colon
+      'event: done\ndata: {"latency_ms": 50}\n\n';
+    mockFetch(sseResponse([frames]));
+
+    const events: SSEEvent[] = [];
+    for await (const event of streamChat("conv-1", "oi")) {
+      events.push(event);
+    }
+
+    expect(events.map((e) => e.type)).toEqual(["token", "token", "done"]);
+    expect(events[0].data).toBe("Hello");
+    expect(events[1].data).toBe("world");
+  });
+
   it("throws 'unauthorized' on 401", async () => {
     mockFetch(new Response(null, { status: 401 }));
 
     const gen = streamChat("conv-1", "oi");
     await expect(gen.next()).rejects.toThrow("unauthorized");
+  });
+});
+
+describe("uploadFile", () => {
+  function imageFile(): File {
+    return new File(["fake-image-bytes"], "imagem.png", { type: "image/png" });
+  }
+
+  function oversizedFile(): File {
+    return new File(["x".repeat(11 * 1024 * 1024)], "big.png", {
+      type: "image/png",
+    });
+  }
+
+  function textFile(): File {
+    return new File(["fake-text"], "notas.txt", { type: "text/plain" });
+  }
+
+  it("uploads a valid image and returns UploadResult", async () => {
+    setToken("tok-123");
+    const fetchMock = mockFetch(
+      new Response(
+        JSON.stringify({
+          id: "upload-1",
+          filename: "imagem.png",
+          contentType: "image/png",
+          sizeBytes: 100,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+
+    const result = await uploadFile(imageFile());
+
+    expect(result).toMatchObject({
+      filename: "imagem.png",
+      contentType: "image/png",
+      sizeBytes: 100,
+    });
+    expect(result.base64).toMatch(/^data:image\/png;base64,/);
+    expect(result.previewUrl).toMatch(/^blob:/);
+    // Authorization header forwarded via apiClient
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.headers).toMatchObject({ Authorization: "Bearer tok-123" });
+    expect(init.method).toBe("POST");
+    expect(init.body).toBeInstanceOf(FormData);
+  });
+
+  it("degrades gracefully on 404 (backend upload endpoint not implemented)", async () => {
+    const fetchMock = mockFetch(new Response(null, { status: 404 }));
+
+    const result = await uploadFile(imageFile());
+
+    expect(result.filename).toBe("imagem.png");
+    expect(result.contentType).toBe("image/png");
+    expect(result.base64).toMatch(/^data:image\/png;base64,/);
+    expect(result.previewUrl).toMatch(/^blob:/);
+  });
+
+  it("throws on non-404, non-401 error status", async () => {
+    mockFetch(new Response(null, { status: 500 }));
+
+    await expect(uploadFile(imageFile())).rejects.toThrow(
+      "Upload falhou: 500"
+    );
+  });
+
+  it("clears token and dispatches auth:unauthorized on 401", async () => {
+    setToken("tok-123");
+    const dispatchSpy = vi.spyOn(window, "dispatchEvent");
+    mockFetch(new Response(null, { status: 401 }));
+
+    await expect(uploadFile(imageFile())).rejects.toThrow("unauthorized");
+    expect(getToken()).toBeNull();
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "auth:unauthorized" })
+    );
+    dispatchSpy.mockRestore();
+  });
+
+  it("rejects oversized file without calling fetch", async () => {
+    const fetchMock = mockFetch(new Response(null, { status: 200 }));
+
+    await expect(uploadFile(oversizedFile())).rejects.toThrow(
+      /Arquivo muito grande/
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects unsupported file type without calling fetch", async () => {
+    const fetchMock = mockFetch(new Response(null, { status: 200 }));
+
+    await expect(uploadFile(textFile())).rejects.toThrow(
+      /não suportado/
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts an AbortSignal and aborts on signal", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      uploadFile(imageFile(), { signal: controller.signal })
+    ).rejects.toThrow();
   });
 });
 
