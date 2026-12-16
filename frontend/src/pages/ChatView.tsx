@@ -4,6 +4,7 @@ import { useChat } from "../hooks/useChat";
 import { fetchHistory, Message } from "../api/client";
 import LogoutButton from "../components/LogoutButton";
 import { WelcomeState } from "../components/WelcomeState";
+import { MarkdownRenderer } from "../components/MarkdownRenderer";
 
 /**
  * ChatView — displays a single conversation and streams assistant responses.
@@ -157,17 +158,37 @@ export default function ChatView() {
           />
         ) : (
           <>
-            {messages.map((msg, i) => (
-              <div
-                key={i}
-                className={`message ${msg.role === "user" ? "message--user" : "message--assistant"}`}
-                role={msg.role === "user" ? "article" : "article"}
-                aria-label={msg.role === "user" ? "Sua mensagem" : "Resposta do assistente"}
-              >
-                {msg.content}
-              </div>
-            ))}
-            {isStreaming && (
+            {messages.map((msg, i) => {
+              const isLastMessage = i === messages.length - 1;
+              const isStreamingMessage = isStreaming && isLastMessage && msg.role === "assistant";
+
+              return (
+                <div
+                  key={i}
+                  className={`message ${msg.role === "user" ? "message--user" : "message--assistant"}`}
+                  role="article"
+                  aria-label={msg.role === "user" ? "Sua mensagem" : "Resposta do assistente"}
+                >
+                  {msg.role === "assistant" ? (
+                    <MarkdownRenderer content={msg.content} isStreaming={isStreamingMessage} />
+                  ) : (
+                    // User messages: plain text, preserve whitespace
+                    <pre style={{
+                      margin: 0,
+                      fontFamily: "inherit",
+                      fontSize: "inherit",
+                      lineHeight: "inherit",
+                      whiteSpace: "pre-wrap",
+                      wordWrap: "break-word",
+                    }}>
+                      {msg.content}
+                    </pre>
+                  )}
+                </div>
+              );
+            })}
+            {/* Show typing indicator only when streaming but no assistant message yet (first token) */}
+            {isStreaming && messages.length > 0 && messages[messages.length - 1].role === "user" && (
               <div className="message message--streaming" aria-live="polite" aria-label="Digitando">
                 <span className="streaming-indicator" style={{ padding: "var(--space-2) var(--space-4)" }}>
                   <span className="streaming-indicator__dots" aria-hidden="true">

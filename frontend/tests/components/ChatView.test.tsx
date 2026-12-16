@@ -93,11 +93,13 @@ describe("ChatView", () => {
     expect(await screen.findByText("Minha pergunta")).toBeInTheDocument();
     await firstStreamStarted;
     expect(screen.queryByText(/Resposta/)).not.toBeInTheDocument();
+    // Before first token: "Digitando…" indicator shows
     expect(screen.getByText(/digitando/i)).toBeInTheDocument();
 
     continueFirstStream();
     expect(await screen.findByText("Resposta")).toBeInTheDocument();
-    expect(screen.getByText(/digitando/i)).toBeInTheDocument();
+    // After first token: streaming content visible, "Digitando…" hidden
+    expect(screen.queryByText(/digitando/i)).not.toBeInTheDocument();
     expect(streamChat).toHaveBeenCalledWith(
       "conv-1",
       "Minha pergunta",
