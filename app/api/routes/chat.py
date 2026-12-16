@@ -179,6 +179,7 @@ async def _audit(
     status_value: str = "succeeded",
     error_message: str | None = None,
     tokens_used: int | None = None,
+    tool_name: str | None = None,
 ):
     """Append an audit event (append-only ledger, M2-04 taxonomy)."""
     db.add(
@@ -190,6 +191,7 @@ async def _audit(
             status=status_value,
             error_message=error_message,
             tokens_used=tokens_used,
+            tool_name=tool_name,
         )
     )
 
@@ -279,10 +281,10 @@ async def send_message(
                 state["user_message"] = None
 
                 # Second LLM pass: incorporate tool results into the final
-                # answer, streaming tokens as they arrive.
-                async for delta, accumulated, _calls in llm_stream(
-                    state, tools=TOOLS
-                ):
+                # answer, streaming tokens as they arrive. No tools here — the
+                # model must answer with text (citing the sources), not request
+                # another tool call.
+                async for delta, accumulated, _calls in llm_stream(state):
                     full_response = accumulated
                     yield _sse("token", delta)
                     await asyncio.sleep(0)

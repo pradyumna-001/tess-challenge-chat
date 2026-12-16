@@ -67,8 +67,8 @@ async def test_llm_stream_handles_usage_only_final_chunk_and_preserves_text(
     streamed = [item async for item in llm_stream(state, client=client)]
 
     assert streamed == [
-        ("A capital ", "A capital "),
-        ("is Brasilia.", "A capital is Brasilia."),
+        ("A capital ", "A capital ", []),
+        ("is Brasilia.", "A capital is Brasilia.", []),
     ]
     assert state["tokens_used"] == 42
     assert completions.request is not None

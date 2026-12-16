@@ -17,6 +17,22 @@ import httpx
 import pytest
 
 from app.tools.web_search import WebSearchInput, web_search
+from app.core.config import settings
+
+
+@pytest.fixture(autouse=True)
+def _dummy_tavily_key():
+    """Ensure TAVILY_API_KEY is set for tests that exercise the happy path.
+
+    The missing-key case is explicitly tested in
+    test_web_search_missing_api_key_configuration_error, which overrides this.
+    """
+    original = settings.TAVILY_API_KEY
+    settings.TAVILY_API_KEY = "dummy-key-for-testing"
+    try:
+        yield
+    finally:
+        settings.TAVILY_API_KEY = original
 
 
 class _FakeResponse:
