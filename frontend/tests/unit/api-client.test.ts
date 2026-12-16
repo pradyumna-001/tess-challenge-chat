@@ -230,6 +230,52 @@ describe("streamChat", () => {
     expect((events[1].data as { latency_ms: number }).latency_ms).toBe(50);
   });
 
+  it("preserves leading spaces in token deltas (regression for M2-12)", async () => {
+    // Backend sends tokens with leading spaces to preserve word boundaries.
+    // The parser must NOT trim them away (SSE spec: optional single space after "data:").
+    const frames =
+      'event: token\ndata: A capital\n\n' +
+      'event: token\ndata:  do Brasil\n\n' +
+      'event: token\ndata:  é\n\n' +
+      'event: token\ndata:  Brasília\n\n' +
+      'event: done\ndata: {"latency_ms": 120}\n\n';
+    mockFetch(sseResponse([frames]));
+
+    const events: SSEEvent[] = [];
+    for await (const event of streamChat("conv-1", "oi")) {
+      events.push(event);
+    }
+
+    expect(events.map((e) => e.type)).toEqual(["token", "token", "token", "token", "done"]);
+    // Leading spaces preserved: "A capital" + " do Brasil" + " é" + " Brasília"
+    expect(events[0].data).toBe("A capital");
+    expect(events[1].data).toBe(" do Brasil");
+    expect(events[2].data).toBe(" é");
+    expect(events[3].data).toBe(" Brasília");
+    // Concatenated result should have correct spacing
+    const concatenated = events.slice(0, 4).map((e) => e.data as string).join("");
+    expect(concatenated).toBe("A capital do Brasil é Brasília");
+  });
+
+  it("handles token deltas without leading space after 'data:' (SSE spec allows both)", async () => {
+    // SSE spec: "data:<value>" and "data: <value>" are both valid.
+    // Our parser should handle both — removing exactly one leading space if present.
+    const frames =
+      'event: token\ndata:Hello\n\n' +      // no space after colon
+      'event: token\ndata: world\n\n' +     // with space after colon
+      'event: done\ndata: {"latency_ms": 50}\n\n';
+    mockFetch(sseResponse([frames]));
+
+    const events: SSEEvent[] = [];
+    for await (const event of streamChat("conv-1", "oi")) {
+      events.push(event);
+    }
+
+    expect(events.map((e) => e.type)).toEqual(["token", "token", "done"]);
+    expect(events[0].data).toBe("Hello");
+    expect(events[1].data).toBe("world");
+  });
+
   it("throws 'unauthorized' on 401", async () => {
     mockFetch(new Response(null, { status: 401 }));
 

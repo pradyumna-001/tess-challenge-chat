@@ -174,7 +174,11 @@ export async function* parseSSEStream(
         } else if (line.startsWith("event:")) {
           currentEvent = line.slice(6).trim();
         } else if (line.startsWith("data:")) {
-          const part = line.slice(5).trim();
+          // Remove "data:" prefix and exactly one leading space if present (per SSE spec).
+          // Do NOT use .trim() — it would strip intentional leading spaces in token deltas
+          // (e.g. " do Brasil" -> "do Brasil"), breaking live stream spacing.
+          let part = line.slice(5);
+          if (part.startsWith(" ")) part = part.slice(1);
           currentData = currentData ? currentData + "\n" + part : part;
         }
         // Ignore id:, retry:, and other unknown fields.
@@ -198,7 +202,11 @@ export async function* parseSSEStream(
       } else if (line.startsWith("event:")) {
         currentEvent = line.slice(6).trim();
       } else if (line.startsWith("data:")) {
-        const part = line.slice(5).trim();
+        // Remove "data:" prefix and exactly one leading space if present (per SSE spec).
+        // Do NOT use .trim() — it would strip intentional leading spaces in token deltas
+        // (e.g. " do Brasil" -> "do Brasil"), breaking live stream spacing.
+        let part = line.slice(5);
+        if (part.startsWith(" ")) part = part.slice(1);
         currentData = currentData ? currentData + "\n" + part : part;
       }
     }
