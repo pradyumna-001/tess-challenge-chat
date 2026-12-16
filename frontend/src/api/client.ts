@@ -177,9 +177,23 @@ export async function* parseSSEStream(
         buffer = buffer.slice(newlineIdx + 1);
 
         if (line === "") {
-          // Empty line terminates an SSE frame.
-          const frame = flushFrame();
-          if (frame) yield frame;
+          // Empty line terminates an SSE frame — unless it is a blank line
+          // inside a raw token delta. The backend sends token deltas as raw
+          // text (`data: {delta}`), so a delta containing "\n\n" would
+          // otherwise flush early and lose the rest. A real frame boundary
+          // is followed by the next `event:` line (or end of stream).
+          const nextLine = buffer.split("\n", 1)[0];
+          const atFrameBoundary =
+            currentEvent !== "token" ||
+            buffer === "" ||
+            nextLine.startsWith("event:") ||
+            "event:".startsWith(nextLine);
+          if (atFrameBoundary) {
+            const frame = flushFrame();
+            if (frame) yield frame;
+          } else {
+            currentData += "\n";
+          }
         } else if (line.startsWith("event:")) {
           currentEvent = line.slice(6).trim();
         } else if (line.startsWith("data:")) {
@@ -189,6 +203,13 @@ export async function* parseSSEStream(
           let part = line.slice(5);
           if (part.startsWith(" ")) part = part.slice(1);
           currentData = currentData ? currentData + "\n" + part : part;
+        } else if (currentEvent === "token" && currentData) {
+          // Continuation line of a raw token delta: the delta itself
+          // contained a newline, so this line arrived without a `data:`
+          // prefix. Reattach it with its newline instead of dropping it —
+          // dropping these lines is what collapsed lists/code blocks in
+          // the live stream while the persisted text stayed correct.
+          currentData += "\n" + line;
         }
         // Ignore id:, retry:, and other unknown fields.
       }
