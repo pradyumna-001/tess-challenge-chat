@@ -528,20 +528,14 @@ export async function uploadFile(
       if (response.status === 401) {
         throw new Error("unauthorized");
       }
-      // Backend upload endpoint not yet implemented (M3-04 is frontend-only).
-      // Degrade gracefully so the UI can still attach and preview the file.
-      if (response.status === 404) {
-        onProgress?.(100);
-        return {
-          id: crypto.randomUUID(),
-          filename: file.name,
-          contentType: file.type,
-          sizeBytes: file.size,
-          base64,
-          previewUrl,
-        };
-      }
-      throw new Error(`Upload falhou: ${response.status}`);
+      const errorBody = await response.json().catch(() => null) as
+        | { detail?: string }
+        | null;
+      throw new Error(
+        errorBody?.detail
+          ? `Upload falhou: ${errorBody.detail}`
+          : `Upload falhou: ${response.status}`
+      );
     }
 
     const data = (await response.json()) as Partial<UploadResult>;
@@ -552,7 +546,7 @@ export async function uploadFile(
       contentType: data.contentType || file.type,
       sizeBytes: data.sizeBytes ?? file.size,
       base64: data.base64 ?? base64,
-      previewUrl: data.previewUrl ?? previewUrl,
+      previewUrl: data.previewUrl || previewUrl,
     };
   } finally {
     if (timeoutId) clearTimeout(timeoutId);

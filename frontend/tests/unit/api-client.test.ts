@@ -381,15 +381,10 @@ describe("uploadFile", () => {
     expect(init.body).toBeInstanceOf(FormData);
   });
 
-  it("degrades gracefully on 404 (backend upload endpoint not implemented)", async () => {
+  it("does not fake a successful upload on 404", async () => {
     const fetchMock = mockFetch(new Response(null, { status: 404 }));
 
-    const result = await uploadFile(imageFile());
-
-    expect(result.filename).toBe("imagem.png");
-    expect(result.contentType).toBe("image/png");
-    expect(result.base64).toMatch(/^data:image\/png;base64,/);
-    expect(result.previewUrl).toMatch(/^blob:/);
+    await expect(uploadFile(imageFile())).rejects.toThrow("Upload falhou: 404");
   });
 
   it("throws on non-404, non-401 error status", async () => {
