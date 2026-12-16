@@ -13,6 +13,8 @@ type FetchInput = RequestInfo | URL;
 type FetchInit = RequestInit & {
   /** Optional callback invoked when a 401 is received (before redirect). */
   onUnauthorized?: () => void;
+  /** Whether to dispatch `auth:unauthorized` on 401. Defaults to true. */
+  dispatchUnauthorizedEvent?: boolean;
 };
 
 const TOKEN_KEY = "trilha_token";
@@ -56,7 +58,11 @@ export async function apiClient(
   input: FetchInput,
   init: FetchInit = {}
 ): Promise<Response> {
-  const { onUnauthorized, ...fetchInit } = init;
+  const {
+    onUnauthorized,
+    dispatchUnauthorizedEvent = true,
+    ...fetchInit
+  } = init;
 
   const response = await fetch(input, {
     ...fetchInit,
@@ -66,7 +72,7 @@ export async function apiClient(
   if (response.status === 401) {
     clearToken();
     if (onUnauthorized) onUnauthorized();
-    if (typeof window !== "undefined") {
+    if (dispatchUnauthorizedEvent && typeof window !== "undefined") {
       window.dispatchEvent(new Event("auth:unauthorized"));
     }
   }

@@ -63,6 +63,28 @@ describe("App", () => {
     expect(screen.getByText(/entrar — trilha/i)).toBeInTheDocument();
   });
 
+  it("shows a visible error after invalid login without triggering an auth redirect", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response(null, { status: 401 })))
+    );
+
+    renderAt("/login");
+    fireEvent.change(screen.getByLabelText(/e-mail/i), {
+      target: { value: "a@b.com" },
+    });
+    fireEvent.change(screen.getByLabelText(/senha/i), {
+      target: { value: "wrong-password" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /entrar/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Email ou senha inválidos."
+    );
+    expect(screen.getByRole("button", { name: "Entrar" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/login");
+  });
+
   it("does not redirect to login at /chat/:id when a token is present", () => {
     mockFetchHistoryPending();
     setToken("tok-123");
