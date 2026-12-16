@@ -247,6 +247,22 @@ async def send_message(
             # for a final answer pass (single tool round-trip in M3).
             if tool_calls and not error:
                 state["tool_calls"] = tool_calls
+
+                # Audit: tool_call_started for each requested tool before
+                # execution, so the lifecycle (started → succeeded/failed) is
+                # fully reconstructed from audit events.
+                for tr in state["tool_calls"]:
+                    await _audit(
+                        db,
+                        "tool_call_started",
+                        conv_id,
+                        user_id,
+                        correlation_id,
+                        status_value="succeeded",
+                        tool_name=tr.get("function", {}).get("name", "unknown"),
+                    )
+                await db.commit()
+
                 executed = await tool_execute(state)
                 tool_results = executed.get("tool_results") or []
 

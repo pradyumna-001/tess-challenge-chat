@@ -18,6 +18,7 @@ import pytest
 
 from app.tools.web_search import WebSearchInput, web_search
 from app.core.config import settings
+from pydantic import ValidationError
 
 
 @pytest.fixture(autouse=True)
@@ -173,7 +174,7 @@ async def test_web_search_missing_api_key_configuration_error():
 @pytest.mark.asyncio
 async def test_web_search_input_schema_validation():
     """Pydantic schema rejects empty query and clamps max_results."""
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         WebSearchInput(query="", max_results=5)
 
     # max_results clamped to 1..10
@@ -181,7 +182,7 @@ async def test_web_search_input_schema_validation():
     assert valid.query == "q"
     assert valid.max_results == 5
 
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         WebSearchInput(query="q", max_results=0)
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         WebSearchInput(query="q", max_results=11)
