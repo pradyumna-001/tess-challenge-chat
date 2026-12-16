@@ -337,6 +337,25 @@ const components = {
  * @param content - Markdown content to render
  * @param isStreaming - If true, enables streaming-safe mode (rehypeRaw)
  */
+/**
+ * While streaming, the tail of the content is often a partial markdown
+ * construct (an unclosed code fence, a list item without its newline).
+ * Rendered as-is, partial constructs show as raw text. Closing the open
+ * fence and terminating the last line lets the parser render what has
+ * arrived so far; the final render (isStreaming=false) is untouched.
+ */
+export function prepareStreamingContent(content: string): string {
+  const fenceCount = (content.match(/^```/gm) ?? []).length;
+  let prepared = content;
+  if (fenceCount % 2 === 1) {
+    prepared += "\n```";
+  }
+  if (!prepared.endsWith("\n")) {
+    prepared += "\n";
+  }
+  return prepared;
+}
+
 export function MarkdownRenderer({
   content,
   isStreaming = false,
@@ -345,6 +364,8 @@ export function MarkdownRenderer({
   isStreaming?: boolean;
 }) {
   if (!content.trim()) return null;
+
+  const renderedContent = isStreaming ? prepareStreamingContent(content) : content;
 
   return (
     <div style={{ width: "100%" }}>
@@ -356,7 +377,7 @@ export function MarkdownRenderer({
           isStreaming && rehypeRaw, // Allow partial constructs during streaming
         ].filter(Boolean) as any}
       >
-        {content}
+        {renderedContent}
       </ReactMarkdown>
     </div>
   );
