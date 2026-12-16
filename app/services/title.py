@@ -41,7 +41,7 @@ from app.db.models import (
     CreditAccount,
     CreditLedgerEntry,
 )
-from app.db.session import AsyncSessionLocal
+from app.db.session import get_db
 
 _TITLE_MODEL = settings.NVIDIA_TITLE_MODEL
 _TITLE_MAX_TOKENS = 40  # hard cap on title generation tokens
@@ -146,9 +146,9 @@ async def apply_title_after_first_reply(
     the user.
 
     If ``db`` is provided it is used directly (useful for testing);
-    otherwise a fresh session is opened via ``AsyncSessionLocal()``,
-    which is the correct behavior for a background task whose caller's
-    session will be closed.
+    otherwise a fresh session is opened via ``get_db()``,
+    which resolves the current ``DATABASE_URL`` (important when settings are
+    patched after module import, e.g. in tests).
 
     Steps:
     1. Load the conversation row (must exist and belong to user_id).
@@ -161,9 +161,14 @@ async def apply_title_after_first_reply(
     """
     _owns_session = db is None
     if _owns_session:
-        async with AsyncSessionLocal() as db:
-            await _run_title_flow(db, conversation_id, user_id, user_message,
+        # Obtain a session through get_db() so it always connects to the
+        # currently-configured DATABASE_URL (settings may be patched after
+        # module import, e.g. in tests). Never bind to an import-time engine,
+        # which can point at a stale/placeholder URL.
+        async for session in get_db():
+            await _run_title_flow(session, conversation_id, user_id, user_message,
                                   assistant_message, correlation_id)
+            break
     else:
         await _run_title_flow(db, conversation_id, user_id, user_message,
                               assistant_message, correlation_id)

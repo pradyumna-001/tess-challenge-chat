@@ -21,7 +21,7 @@ from app.api.routes.chat import router as chat_router
 from app.api.routes.conversations import router as conversations_router
 from app.api.routes.health import router as health_router
 from app.db.models import AuditEvent
-from app.db.session import AsyncSessionLocal
+from app.db.session import session_scope
 
 app = FastAPI(title="Trilha", version="0.1.0")
 
@@ -94,7 +94,7 @@ async def _emit_deploy_health_checked() -> None:
     still comes up (the event is retried implicitly on restart).
     """
     try:
-        async with AsyncSessionLocal() as session:
+        async with session_scope() as session:
             session.add(
                 AuditEvent(
                     event_name="deploy_health_checked",

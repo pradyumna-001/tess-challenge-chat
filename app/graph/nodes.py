@@ -146,10 +146,22 @@ async def llm_stream(
     NVIDIA NIM client).
     """
     openai_client = client or _client
-    messages: list[dict[str, Any]] = [
-        {"role": m.get("role", "user"), "content": m.get("content", "")}
-        for m in state.get("messages", [])
-    ]
+    messages: list[dict[str, Any]] = []
+    for m in state.get("messages", []):
+        msg: dict[str, Any] = {"role": m.get("role", "user")}
+        content = m.get("content")
+        if content is not None:
+            msg["content"] = content
+        # Preserve the OpenAI tool-calling contract so the provider
+        # receives assistant(tool_calls) -> tool(tool_call_id) pairs.
+        # Dropping tool_calls/tool_call_id here (the pre-fix behavior) makes
+        # NIM reject the search-turn second pass with 400
+        # "missing field tool_call_id".
+        if m.get("tool_calls"):
+            msg["tool_calls"] = m["tool_calls"]
+        if m.get("tool_call_id") is not None:
+            msg["tool_call_id"] = m["tool_call_id"]
+        messages.append(msg)
     if state.get("user_message"):
         messages.append({"role": "user", "content": state["user_message"]})
 
