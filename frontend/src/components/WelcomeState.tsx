@@ -67,18 +67,14 @@ export function WelcomeState({
 
   return (
     <div className="empty-state" role="region" aria-label="Boas-vindas">
-      {/* Trail motif SVG - subtle dotted path with waypoint */}
-      <svg className="empty-state__icon" viewBox="0 0 120 60" fill="none" aria-hidden="true">
-        <path
-          d="M10 30 Q35 15 60 30 Q85 45 110 30"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeDasharray="4 6"
-          strokeLinecap="round"
-          opacity="0.4"
-        />
-        <circle cx="110" cy="30" r="4" fill="currentColor" opacity="0.6" />
-      </svg>
+      <img
+        className="empty-state__art"
+        src="/welcome-hills.svg"
+        alt=""
+        aria-hidden="true"
+        width="1200"
+        height="675"
+      />
 
       <h1 className="empty-state__title">
         Olá. O que vamos investigar hoje?
