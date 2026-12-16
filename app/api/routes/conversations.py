@@ -29,11 +29,16 @@ router = APIRouter(prefix="/conversations", tags=["conversations"])
 class ConversationOut(BaseModel):
     id: str
     title: str | None = None
+    title_source: str | None = None
     updated_at: datetime
 
 
 class ConversationIn(BaseModel):
     title: str | None = None
+
+
+class ConversationTitleIn(BaseModel):
+    title: str
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -52,7 +57,11 @@ async def create_conversation(
     cannot create a conversation that leaks into another user's list.
     """
     correlation_id = getattr(request.state, "correlation_id", None)
-    conv = Conversation(user_id=str(current_user.id), title=body.title)
+    conv = Conversation(
+        user_id=str(current_user.id),
+        title=body.title,
+        title_source="manual" if body.title else "provisional",
+    )
     db.add(conv)
     await db.flush()
     await db.refresh(conv)
@@ -71,6 +80,7 @@ async def create_conversation(
     return {
         "id": str(conv.id),
         "title": conv.title,
+        "title_source": conv.title_source,
         "created_at": conv.created_at,
     }
 
@@ -99,10 +109,64 @@ async def list_conversations(
         ConversationOut(
             id=str(conv.id),
             title=conv.title,
+            title_source=conv.title_source,
             updated_at=conv.updated_at,
         )
         for conv in conversations
     ]
+
+
+@router.patch("/{conversation_id}/title", status_code=status.HTTP_200_OK)
+async def rename_conversation(
+    conversation_id: str,
+    body: ConversationTitleIn,
+    request: Request,
+    current_user = Depends(get_current_manager),
+    db: AsyncSession = Depends(get_db),
+):
+    """Manually rename a conversation.
+
+    A manual title is never overwritten by automatic title generation
+    (title_source becomes 'manual'). Emits a ``conversation_renamed``
+    audit event.
+    """
+    correlation_id = getattr(request.state, "correlation_id", None)
+    user_id = str(current_user.id)
+
+    result = await db.execute(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user_id,
+        )
+    )
+    conv = result.scalar_one_or_none()
+    if conv is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="conversation not found",
+        )
+
+    new_title = (body.title or "").strip() or None
+    conv.title = new_title
+    conv.title_source = "manual"
+
+    db.add(
+        AuditEvent(
+            event_name="conversation_renamed",
+            user_id=user_id,
+            conversation_id=conversation_id,
+            correlation_id=correlation_id or "",
+            status="succeeded",
+            event_metadata={"title": new_title},
+        )
+    )
+    await db.commit()
+
+    return {
+        "id": str(conv.id),
+        "title": conv.title,
+        "title_source": conv.title_source,
+    }
 
 
 @router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)

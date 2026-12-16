@@ -64,3 +64,73 @@ Implementar `DELETE /api/conversations/{id}` com hard-delete em cascata, auditor
 - M5-14: Bulk delete (excluído do escopo atual)
 - Soft-delete com restore/undo (trabalho futuro declarado)
 - Admin deletion of other users' conversations (excluído)
+
+---
+
+## 2026-12-16: M5-15 — Auto-title Conversations from First Message (LLM-generated)
+
+### Decisão
+Implementar geração automática de título de conversa (3–6 palavras) a partir da primeira troca de mensagens, usando o modelo mais barato da NVIDIA NIM (`nvidia/nemotron-3.5-lightning-30b-a3b`). Título provisório é definido imediatamente na criação da conversa (truncamento de ~40 chars do primeiro mensagem do usuário). Título gerado chega de forma assíncrona após a primeira resposta da assistente, sem bloquear o chat. Título manual nunca é sobrescrito. Custo registrado no ledger de créditos. Eventos de auditoria: `conversation_titled`, `conversation_renamed`.
+
+### Fonte Consultada
+- **Issue #67** (GitHub): M5-15 — Auto-title conversations from the first message
+- **ADR 002**: LLM Provider — NVIDIA NIM (config `NVIDIA_TITLE_MODEL`)
+- **ADR 008**: Inference Cost — real credit ledger, per-task cost accounting
+- **CLAUDE.md §6**: Guardrails — Créditos/tokens (contabilização por chamada, nunca número fake no UI)
+- **AI Engineering cap. 9**: custo/latência como critérios de qualidade
+- **DDIA cap. 7**: transações — ledger de créditos, sem cobrança dupla
+
+### Trade-off
+- **Modelo para título**: `nemotron-3.5-lightning-30b-a3b` (texto-only, barato) em vez do modelo VLM primário. Trade-off: títulos simples são bem resolvidos pelo modelo leve; economia de custo/latência significativa.
+- **Assíncrono vs síncrono**: título gerado após a resposta, não bloqueia o first-reply latency. Trade-off: o usuário vê título provisório primeiro, depois o gerado substitui (swap in-place sem reload).
+- **Falha silenciosa**: se a geração falhar, o título provisório permanece. Trade-off: nenhuma conversa fica "sem título", mas o título gerado pode não chegar.
+
+### Modo de Falha Evitado
+- Conversa sem título após a primeira troca (sempre há um título provisório)
+- First-reply delay por causa da geração de título (assíncrono, fire-and-forget)
+- Título manual sobrescrito pela geração automática (title_source='manual' é imutável)
+- Custo de título invisível (registrado no ledger como `credit_settled`)
+
+### Teste/Eval que Prova
+- **`tests/unit/test_title_service.py`**: 11 testes — `provisional_title` (truncamento, limite, vazio), `generate_llm_title` (sucesso, timeout, vazio), `apply_title_after_first_reply` (gerado persiste, manual não sobrescrito, falha mantém provisório, conversa não encontrada), crédito (ledger entry + audit)
+- **`tests/unit/test_conversation_titles.py`**: 7 testes — POST com/sem título, GET inclui title_source, PATCH rename (200, 404, 401, empty title)
+- **Route-level**: `POST /conversations` retorna `title_source`; `GET /conversations` inclui `title_source`; `PATCH /conversations/{id}/title` renomeia e define `title_source='manual'`
+- **Audit events**: `conversation_titled` (source, model, tokens, word_count), `conversation_renamed` (actor, title)
+
+### Evento de Auditoria Registrado
+```json
+{
+  "event_name": "conversation_titled",
+  "user_id": "<user>",
+  "conversation_id": "<id>",
+  "correlation_id": "<request-id>",
+  "status": "succeeded",
+  "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "event_metadata": {
+    "source": "generated",
+    "word_count": 3
+  }
+}
+```
+
+```json
+{
+  "event_name": "conversation_renamed",
+  "user_id": "<actor>",
+  "conversation_id": "<id>",
+  "correlation_id": "<request-id>",
+  "status": "succeeded",
+  "event_metadata": {
+    "title": "<novo título>"
+  }
+}
+```
+
+### Impacto em Custo/Latência
+- **Backend**: título provisório é string manipulation (zero custo). Título gerado: ~10–40 tokens no modelo leve (~0.01 USD), ~1–2s de latência assíncrona (não afeta o first reply).
+- **DB**: 2 colunas novas (`title_source`, `title_model`) + 1 index. Migração `008_conversation_title_source`.
+- **Frontend**: lista mostra `title_source`; swap in-place quando o título gerado chega.
+
+### Corte se Faltar Tempo
+- **Geração de título por LLM**: pode ser cortada; manter apenas título provisório (truncamento de ~40 chars) — ainda melhor que "Conversa sem título" em toda a lista.
+- **Endpoint de rename manual**: pode ser cortado se crítico (título gerado já resolve o requisito principal).

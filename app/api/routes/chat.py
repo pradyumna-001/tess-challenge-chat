@@ -35,11 +35,13 @@ from app.db.models import (
     Conversation,
     Message,
     MessagePart,
+    ToolCall,
 )
 from app.db.session import get_db
 from app.graph.checkpointer import build_state
-from app.graph.nodes import llm_stream
+from app.graph.nodes import TOOLS, llm_stream, tool_execute
 from app.graph.state import AgentState
+from app.services.title import apply_title_after_first_reply, provisional_title
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -60,9 +62,13 @@ class ConversationOut(BaseModel):
 
 
 async def _ensure_conversation(
-    db: AsyncSession, user_id: str, conversation_id: str
+    db: AsyncSession, user_id: str, conversation_id: str, provisional_title: str | None = None
 ) -> str:
     """Return an existing conversation id, or create one when ``new``.
+
+    When creating, sets a provisional title derived from the first user
+    message so the list never shows "Conversa sem título" after the first
+    exchange (issue #67, M5-15).
 
     Locks the conversation row (``FOR UPDATE``) for the duration of the
     transaction so concurrent messages to the same conversation serialize and
@@ -70,7 +76,11 @@ async def _ensure_conversation(
     ``(conversation_id, order_number)`` constraint).
     """
     if conversation_id == "new":
-        conv = Conversation(user_id=user_id, title=None)
+        conv = Conversation(
+            user_id=user_id,
+            title=provisional_title,
+            title_source="provisional",
+        )
         db.add(conv)
         await db.flush()
         return str(conv.id)
@@ -119,6 +129,30 @@ async def _save_message(
     return msg
 
 
+async def _save_tool_call(
+    db: AsyncSession,
+    conversation_id: str,
+    tool_result: dict[str, Any],
+    message_id: str | None = None,
+) -> None:
+    """Persist a tool call + result for audit reconstruction (ADR 014)."""
+    db.add(
+        ToolCall(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            tool_name=tool_result.get("tool_name", "unknown"),
+            arguments={},
+            result={
+                "content": tool_result.get("content"),
+                "source_url": tool_result.get("source_url"),
+                "title": tool_result.get("title"),
+            },
+            status="failed" if tool_result.get("error") else "succeeded",
+            error_message=tool_result.get("error"),
+        )
+    )
+
+
 async def _load_messages(
     db: AsyncSession, conversation_id: str
 ) -> list[dict[str, Any]]:
@@ -154,6 +188,7 @@ async def _audit(
     status_value: str = "succeeded",
     error_message: str | None = None,
     tokens_used: int | None = None,
+    tool_name: str | None = None,
 ):
     """Append an audit event (append-only ledger, M2-04 taxonomy)."""
     db.add(
@@ -165,6 +200,7 @@ async def _audit(
             status=status_value,
             error_message=error_message,
             tokens_used=tokens_used,
+            tool_name=tool_name,
         )
     )
 
@@ -181,7 +217,12 @@ async def send_message(
     correlation_id = getattr(request.state, "correlation_id", None)
     user_id = str(current_user.id)
     is_new = conversation_id == "new"
-    conv_id = await _ensure_conversation(db, user_id, conversation_id)
+
+    # Provisional title derived from the user message, set immediately so
+    # the list never shows "Conversa sem título" (issue #67, M5-15).
+    prov_title = provisional_title(body.content) if is_new else None
+
+    conv_id = await _ensure_conversation(db, user_id, conversation_id, prov_title)
 
     # Persist the user's message before generation (never lost on failure).
     await _save_message(db, conv_id, "user", body.content)
@@ -207,12 +248,101 @@ async def send_message(
         full_response = ""
         error: str | None = None
         try:
-            # Real streaming: yield each LLM delta as an SSE `token` as it
-            # arrives. `llm_stream` calls NVIDIA NIM with stream=True.
-            async for delta, accumulated in llm_stream(state):
+            # First LLM pass: stream tokens and collect any tool_calls the
+            # LLM requests (M3 tool loop).
+            tool_calls: list[dict[str, Any]] = []
+            async for delta, accumulated, calls in llm_stream(state, tools=TOOLS):
                 full_response = accumulated
+                tool_calls = calls or []
                 yield _sse("token", delta)
                 await asyncio.sleep(0)
+
+            # If the LLM requested tools, execute them and feed results back
+            # for a final answer pass (single tool round-trip in M3).
+            if tool_calls and not error:
+                state["tool_calls"] = tool_calls
+
+                # Audit: tool_call_started for each requested tool before
+                # execution, so the lifecycle (started → succeeded/failed) is
+                # fully reconstructed from audit events.
+                for tr in state["tool_calls"]:
+                    await _audit(
+                        db,
+                        "tool_call_started",
+                        conv_id,
+                        user_id,
+                        correlation_id,
+                        status_value="succeeded",
+                        tool_name=tr.get("function", {}).get("name", "unknown"),
+                    )
+                await db.commit()
+
+                executed = await tool_execute(state)
+                tool_results = executed.get("tool_results") or []
+
+                # Persist tool call + result records for audit reconstruction.
+                for tr in tool_results:
+                    await _save_tool_call(db, conv_id, tr)
+                    await _audit(
+                        db,
+                        "tool_call_succeeded" if not tr.get("error") else "tool_call_failed",
+                        conv_id,
+                        user_id,
+                        correlation_id,
+                        status_value="failed" if tr.get("error") else "succeeded",
+                        error_message=tr.get("error"),
+                        tool_name=tr.get("tool_name"),
+                    )
+                await db.commit()
+
+                # OpenAI tool-calling contract: the assistant message that
+                # requested the tools (carrying the tool_calls collected in
+                # the first pass), then one tool message per result, each
+                # with tool_call_id matching the call it answers. A tool
+                # error goes in as the content of its own tool message,
+                # never as a loose message.
+                state["messages"].append(
+                    {
+                        "role": "assistant",
+                        "content": full_response or None,
+                        "tool_calls": [
+                            {
+                                "id": tc.get("id"),
+                                "type": "function",
+                                "function": {
+                                    "name": (tc.get("function") or {}).get(
+                                        "name", "unknown"
+                                    ),
+                                    "arguments": (tc.get("function") or {}).get(
+                                        "arguments", "{}"
+                                    ),
+                                },
+                            }
+                            for tc in tool_calls
+                        ],
+                    }
+                )
+                for tr in tool_results:
+                    content = tr.get("content") or ""
+                    if tr.get("error"):
+                        content = f"[tool error: {tr['error']}]"
+                    state["messages"].append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tr.get("tool_call_id"),
+                            "content": content,
+                        }
+                    )
+                state["user_message"] = None
+
+                # Second LLM pass: incorporate tool results into the final
+                # answer, streaming tokens as they arrive. No tools here — the
+                # model must answer with text (citing the sources), not request
+                # another tool call.
+                async for delta, accumulated, _calls in llm_stream(state):
+                    full_response = accumulated
+                    yield _sse("token", delta)
+                    await asyncio.sleep(0)
         except Exception as exc:  # surface as SSE error
             error = f"stream failed: {exc}"
 
@@ -220,6 +350,19 @@ async def send_message(
         # the turn is durable even if the client disconnects mid-stream.
         if full_response and not error:
             await _save_message(db, conv_id, "assistant", full_response)
+
+            # After the FIRST assistant reply of a NEW conversation, asynchronously
+            # generate a 3-6 word title. Never blocks or delays the reply.
+            if is_new:
+                asyncio.create_task(
+                    apply_title_after_first_reply(
+                        conversation_id=conv_id,
+                        user_id=user_id,
+                        user_message=body.content,
+                        assistant_message=full_response,
+                        correlation_id=correlation_id or "",
+                    )
+                )
         await _audit(
             db,
             "message_completed",

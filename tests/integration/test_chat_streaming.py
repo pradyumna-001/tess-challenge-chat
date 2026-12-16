@@ -20,13 +20,13 @@ from app.core.security import create_access_token
 
 
 def _fake_llm_stream(deltas):
-    """Async generator yielding ``(delta, accumulated)`` pairs."""
+    """Async generator yielding ``(delta, accumulated, tool_calls)`` triples."""
 
-    async def _gen(state, client=None):
+    async def _gen(state, client=None, **kwargs):
         accumulated = ""
         for delta in deltas:
             accumulated += delta
-            yield delta, accumulated
+            yield delta, accumulated, None
 
     return _gen
 
@@ -170,8 +170,8 @@ async def test_send_message_stream_error_audits_failed(
     db_session.add(conv)
     await db_session.flush()
 
-    async def _failing_stream(state, client=None):
-        yield ("partial ", "partial ")
+    async def _failing_stream(state, client=None, **kwargs):
+        yield ("partial ", "partial ", None)
         raise RuntimeError("NIM blew up")
 
     monkeypatch.setattr(chat_mod, "llm_stream", _failing_stream)

@@ -85,6 +85,39 @@ describe("ChatList", () => {
     expect(screen.getByText("Conversa sem título")).toBeInTheDocument();
   });
 
+  it("renders brand logo and hero banner below the header", async () => {
+    const { container } = renderChatList();
+
+    await waitFor(() => {
+      expect(screen.getByText("Cada turno, auditado")).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText("Apresentação da Trilha")).toBeInTheDocument();
+    const logo = container.querySelector(".header__logo");
+    expect(logo?.getAttribute("src")).toContain("logo-mark");
+    const art = container.querySelector(".hero-banner__art");
+    expect(art?.getAttribute("src")).toContain("hero-trail");
+    expect(art).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("keeps the hero banner visible once conversations exist", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify([
+          { id: "c1", title: "Conversa 1", updated_at: "2026-12-15T09:00:00Z" },
+        ]),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+
+    renderChatList();
+
+    await waitFor(() => {
+      expect(screen.getByText("Conversa 1")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Cada turno, auditado")).toBeInTheDocument();
+    expect(screen.getByLabelText("Apresentação da Trilha")).toBeInTheDocument();
+  });
+
   it("shows empty state when there are no conversations", async () => {
     renderChatList();
     await waitFor(() => {

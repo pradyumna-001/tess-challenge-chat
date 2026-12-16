@@ -63,6 +63,10 @@ class Conversation(Base):
         String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    title_source: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="provisional"
+    )  # provisional | generated | manual
+    title_model: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
     )

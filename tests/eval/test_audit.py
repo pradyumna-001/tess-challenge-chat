@@ -56,13 +56,13 @@ async def eval_auth_headers(eval_user):
 
 
 def _fake_llm_stream(deltas):
-    """Return an async generator function that yields ``(delta, accumulated)`` pairs."""
+    """Return an async generator function that yields ``(delta, accumulated, tool_calls)`` triples."""
 
-    async def _gen(state, client=None):
+    async def _gen(state, client=None, **kwargs):
         accumulated = ""
         for delta in deltas:
             accumulated += delta
-            yield delta, accumulated
+            yield delta, accumulated, None
 
     return _gen
 

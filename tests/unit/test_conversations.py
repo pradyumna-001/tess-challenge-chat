@@ -58,6 +58,7 @@ def _make_conversation(conv_id, user_id, title, updated_at):
     conv.id = conv_id
     conv.user_id = user_id
     conv.title = title
+    conv.title_source = "provisional"
     conv.updated_at = updated_at
     conv.is_archived = False
     return conv

@@ -781,7 +781,6 @@
 .text-center { text-align: center; }
 .mt-4 { margin-top: var(--space-4); }
 .mb-4 { margin-bottom: var(--space-4); }
-
 /* ============================================================================
    17. FILE UPLOAD (M3-04)
    ============================================================================ */
@@ -924,4 +923,101 @@
   padding: var(--space-1) var(--space-2);
   font-size: var(--text-xs);
   border-radius: var(--radius-md);
+}
+
+/* Brand assets (logo, hero banner, welcome art) */
+.header__brand {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.header__logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+.login-card__logo {
+  display: block;
+  width: 72px;
+  height: 72px;
+  margin: 0 auto 1rem;
+  border-radius: 16px;
+  object-fit: cover;
+}
+
+.empty-state__art {
+  width: min(560px, 100%);
+  height: auto;
+  border-radius: 16px;
+  margin-bottom: 1.25rem;
+}
+
+.hero-banner {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  margin-bottom: 1.5rem;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.hero-banner__text {
+  flex: 1 1 320px;
+  min-width: 240px;
+}
+
+.hero-banner__eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--color-accent);
+  margin: 0 0 0.5rem;
+}
+
+.hero-banner__title {
+  font-family: var(--font-display);
+  color: var(--color-ink);
+  font-size: clamp(1.4rem, 3vw, 2rem);
+  line-height: 1.15;
+  margin: 0 0 0.5rem;
+}
+
+.hero-banner__subtitle {
+  margin: 0;
+  color: var(--color-muted);
+  max-width: 42ch;
+}
+
+.hero-banner__art {
+  flex: 1 1 360px;
+  min-width: 0;
+  width: 100%;
+  height: 220px;
+  object-fit: cover;
+  border-radius: 12px;
+}
+
+@media (max-width: 640px) {
+  .hero-banner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1rem;
+    padding: 1rem;
+  }
+
+  .hero-banner__text {
+    flex: none;
+  }
+
+  .hero-banner__art {
+    flex: none;
+    height: 180px;
+  }
 }
