@@ -147,6 +147,7 @@ export async function* parseSSEStream(
   let buffer = "";
   let currentEvent = "";
   let currentData = "";
+  let hasData = false;
 
   const flushFrame = (): SSEEvent | null => {
     if (!currentData && !currentEvent) return null;
@@ -154,6 +155,7 @@ export async function* parseSSEStream(
     const event = currentEvent;
     currentEvent = "";
     currentData = "";
+    hasData = false;
     if (event === "token") return { type: "token", data: data as string };
     if (event === "done") return { type: "done", data: data as { latency_ms: number } };
     if (event === "error") return { type: "error", data: data as { message: string } };
@@ -193,6 +195,7 @@ export async function* parseSSEStream(
             if (frame) yield frame;
           } else {
             currentData += "\n";
+            hasData = true;
           }
         } else if (line.startsWith("event:")) {
           currentEvent = line.slice(6).trim();
@@ -202,8 +205,12 @@ export async function* parseSSEStream(
           // (e.g. " do Brasil" -> "do Brasil"), breaking live stream spacing.
           let part = line.slice(5);
           if (part.startsWith(" ")) part = part.slice(1);
-          currentData = currentData ? currentData + "\n" + part : part;
-        } else if (currentEvent === "token" && currentData) {
+          // Track presence with hasData, not truthiness: a delta that
+          // starts with a newline arrives as an empty first part, and
+          // its continuation lines must still attach.
+          currentData = hasData ? currentData + "\n" + part : part;
+          hasData = true;
+        } else if (currentEvent === "token" && hasData) {
           // Continuation line of a raw token delta: the delta itself
           // contained a newline, so this line arrived without a `data:`
           // prefix. Reattach it with its newline instead of dropping it —
