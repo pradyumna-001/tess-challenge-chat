@@ -313,3 +313,121 @@ export async function deleteConversation(conversationId: string): Promise<void> 
     throw new Error(`Failed to delete conversation: ${response.status} ${detail}`);
   }
 }
+
+// ============================================================================
+// File upload (M3-04)
+// ============================================================================
+
+export interface UploadResult {
+  id: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  base64: string;
+  previewUrl: string;
+}
+
+/** Maximum upload size: 10 MB. */
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+/** Allowed upload MIME types. */
+export const ALLOWED_UPLOAD_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+  "application/pdf",
+]);
+
+export function isAllowedFile(file: File): { ok: true } | { ok: false; reason: string } {
+  if (file.size === 0) return { ok: false, reason: "Arquivo vazio." };
+  if (file.size > MAX_UPLOAD_BYTES) {
+    return {
+      ok: false,
+      reason: `Arquivo muito grande (${Math.round(file.size / 1024 / 1024)} MB). Limite: 10 MB.`,
+    };
+  }
+  if (!ALLOWED_UPLOAD_TYPES.has(file.type)) {
+    return { ok: false, reason: "Tipo de arquivo não suportado. Use imagem (PNG/JPG/WEBP/GIF) ou PDF." };
+  }
+  return { ok: true };
+}
+
+/** Read a File as a base64 data URL. */
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(new Error("Falha ao ler o arquivo."));
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Upload a file: validate, convert to base64, and POST to the backend.
+ * Returns the upload result including the base64 payload ready to attach to
+ * a chat message. If the backend endpoint is not yet available, degrades to a
+ * client-side result so the frontend can still attach and preview the file.
+ */
+export async function uploadFile(
+  file: File,
+  { onProgress }: { onProgress?: (percent: number) => void } = {}
+): Promise<UploadResult> {
+  const validation = isAllowedFile(file);
+  if (!validation.ok) {
+    throw new Error(validation.reason);
+  }
+
+  const base64 = await fileToBase64(file);
+  const previewUrl = URL.createObjectURL(file);
+  onProgress?.(50);
+
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("base64", base64);
+
+  const token = getToken();
+  const headers: HeadersInit = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  try {
+    const response = await fetch("/api/upload", {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+
+    if (!response.ok) {
+      // Backend upload endpoint not yet implemented (M3-04 is frontend-only).
+      // Degrade gracefully so the UI can still attach and preview the file.
+      if (response.status === 404) {
+        onProgress?.(100);
+        return {
+          id: crypto.randomUUID(),
+          filename: file.name,
+          contentType: file.type,
+          sizeBytes: file.size,
+          base64,
+          previewUrl,
+        };
+      }
+      throw new Error(`Upload falhou: ${response.status}`);
+    }
+
+    const data = (await response.json()) as Partial<UploadResult>;
+    onProgress?.(100);
+    return {
+      id: data.id || crypto.randomUUID(),
+      filename: data.filename || file.name,
+      contentType: data.contentType || file.type,
+      sizeBytes: data.sizeBytes ?? file.size,
+      base64: data.base64 ?? base64,
+      previewUrl: data.previewUrl ?? previewUrl,
+    };
+  } finally {
+    // revoke the object URL once the upload settles to avoid memory leaks
+    setTimeout(() => URL.revokeObjectURL(previewUrl), 0);
+  }
+}
+
