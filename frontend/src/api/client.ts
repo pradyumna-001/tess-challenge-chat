@@ -359,6 +359,29 @@ export async function* fetchHistory(
  * Delete a conversation owned by the current user.
  * Returns 204 on success. Throws on error (401, 404, etc.).
  */
+export interface AuditEventItem {
+  id: string;
+  event_name: string;
+  status: string;
+  tool_name: string | null;
+  model: string | null;
+  tokens_used: number | null;
+  cost_cents: number | null;
+  latency_ms: number | null;
+  error_message: string | null;
+  correlation_id: string;
+  created_at: string;
+}
+
+/** Fetch the audit trail of a conversation owned by the current user. */
+export async function fetchAudit(conversationId: string): Promise<AuditEventItem[]> {
+  const res = await apiClient(`/api/conversations/${conversationId}/audit`);
+  if (!res.ok) {
+    throw new Error(`audit fetch failed: ${res.status}`);
+  }
+  return (await res.json()) as AuditEventItem[];
+}
+
 export async function deleteConversation(conversationId: string): Promise<void> {
   const response = await apiClient(`/api/conversations/${conversationId}`, {
     method: "DELETE",

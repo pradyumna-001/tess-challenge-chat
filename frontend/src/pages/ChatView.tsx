@@ -5,6 +5,8 @@ import {
   fetchHistory,
   HistoryFetchError,
   deleteConversation,
+  fetchAudit,
+  AuditEventItem,
   Message,
   UploadResult,
 } from "../api/client";
@@ -30,6 +32,28 @@ export default function ChatView() {
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditEvents, setAuditEvents] = useState<AuditEventItem[] | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+
+  const loadAudit = async () => {
+    if (!conversationId) return;
+    setAuditLoading(true);
+    setAuditError(null);
+    try {
+      setAuditEvents(await fetchAudit(conversationId));
+    } catch {
+      setAuditError("Não foi possível carregar a auditoria.");
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  const handleOpenAudit = () => {
+    setAuditOpen(true);
+    void loadAudit();
+  };
 
   const {
     messages,
@@ -250,6 +274,13 @@ export default function ChatView() {
         </button>
         <div className="header__actions">
           <button
+            onClick={handleOpenAudit}
+            aria-label="Ver auditoria desta conversa"
+            className="btn btn--ghost"
+          >
+            Auditoria
+          </button>
+          <button
             onClick={handleDeleteClick}
             aria-label="Excluir esta conversa"
             className="btn btn--ghost btn--icon"
@@ -272,6 +303,56 @@ export default function ChatView() {
           <button onClick={clearError} aria-label="Fechar erro" className="btn btn--ghost" style={{ marginLeft: "auto" }}>
             Dispensar
           </button>
+        </div>
+      )}
+
+      {auditOpen && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="audit-title">
+          <div className="modal" style={{ maxWidth: "640px", width: "100%", maxHeight: "80vh", overflowY: "auto", textAlign: "left" }}>
+            <h2 id="audit-title" className="modal__title">Auditoria da conversa</h2>
+            {auditLoading && <p className="modal__text">Carregando eventos…</p>}
+            {auditError && (
+              <div role="alert" className="alert alert--error mb-4">
+                {auditError}
+                <button onClick={() => void loadAudit()} className="btn btn--ghost" style={{ marginLeft: "auto" }}>
+                  Tentar novamente
+                </button>
+              </div>
+            )}
+            {!auditLoading && !auditError && auditEvents !== null && auditEvents.length === 0 && (
+              <p className="modal__text">Nenhum evento registrado ainda.</p>
+            )}
+            {!auditLoading && auditEvents !== null && auditEvents.length > 0 && (
+              <>
+                <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+                  {auditEvents.map((e) => (
+                    <li key={e.id} style={{ borderBottom: "1px solid var(--color-border)", paddingBottom: "var(--space-2)", fontSize: "0.875em" }}>
+                      <div>
+                        <strong>{e.event_name}</strong> · {e.status}
+                        {e.tool_name ? ` · tool: ${e.tool_name}` : ""}
+                        {e.tokens_used != null ? ` · ${e.tokens_used} tokens` : ""}
+                        {e.cost_cents != null ? ` · ${e.cost_cents}¢` : ""}
+                        {e.latency_ms != null ? ` · ${e.latency_ms}ms` : ""}
+                      </div>
+                      <div style={{ color: "var(--color-muted)" }}>
+                        {new Date(e.created_at).toLocaleString("pt-BR")}
+                        {e.error_message ? ` · ${e.error_message}` : ""}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+                <p className="modal__text" style={{ marginTop: "var(--space-3)" }}>
+                  Total: {auditEvents.reduce((acc, e) => acc + (e.tokens_used ?? 0), 0)} tokens ·{" "}
+                  {auditEvents.reduce((acc, e) => acc + (e.cost_cents ?? 0), 0)}¢
+                </p>
+              </>
+            )}
+            <div className="modal__actions">
+              <button onClick={() => setAuditOpen(false)} className="btn btn--ghost">
+                Fechar
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
