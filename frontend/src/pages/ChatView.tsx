@@ -3,6 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useChat } from "../hooks/useChat";
 import {
   fetchHistory,
+  HistoryFetchError,
   deleteConversation,
   Message,
   UploadResult,
@@ -41,6 +42,8 @@ export default function ChatView() {
 
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyNotFound, setHistoryNotFound] = useState(false);
+  const [historyRetryTick, setHistoryRetryTick] = useState(0);
   const [draft, setDraft] = useState("");
   const [attachedFiles, setAttachedFiles] = useState<UploadResult[]>([]);
 
@@ -75,6 +78,7 @@ export default function ChatView() {
     const loadHistory = async () => {
       setHistoryLoading(true);
       setHistoryError(null);
+      setHistoryNotFound(false);
       const history: Message[] = [];
 
       try {
@@ -85,7 +89,9 @@ export default function ChatView() {
           } else if (event.type === "done") {
             break;
           } else if (event.type === "error") {
-            setHistoryError(event.data.message);
+            setHistoryError(
+              "Não foi possível carregar esta conversa agora. Tente novamente em instantes."
+            );
             break;
           }
         }
@@ -94,9 +100,13 @@ export default function ChatView() {
         }
       } catch (err) {
         if (!cancelled) {
-          setHistoryError(
-            err instanceof Error ? err.message : "Failed to load history"
-          );
+          if (err instanceof HistoryFetchError && err.status === 404) {
+            setHistoryNotFound(true);
+          } else {
+            setHistoryError(
+              "Não foi possível carregar esta conversa agora. Tente novamente em instantes."
+            );
+          }
         }
       } finally {
         if (!cancelled) {
@@ -116,7 +126,7 @@ export default function ChatView() {
         }
       });
     };
-  }, [conversationId, setMessages]);
+  }, [conversationId, setMessages, historyRetryTick]);
 
   // Show welcome state only for new conversations (no messages) after history loads.
   const showWelcome = !historyLoading && messages.length === 0;
@@ -179,11 +189,48 @@ export default function ChatView() {
     );
   }
 
+  if (historyNotFound) {
+    return (
+      <main className="page page--centered">
+        <div className="empty-state">
+          <h1 className="empty-state__title">Esta conversa não foi encontrada</h1>
+          <p className="empty-state__text">
+            Ela pode ter sido excluída ou o link não é mais válido.
+          </p>
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={() => navigate("/conversations")}
+          >
+            Voltar para suas conversas
+          </button>
+        </div>
+      </main>
+    );
+  }
+
   if (historyError) {
     return (
       <main className="page page--centered">
-        <div role="alert" className="alert alert--error">
-          {historyError}
+        <div className="empty-state">
+          <h1 className="empty-state__title">Algo interrompeu o carregamento</h1>
+          <p className="empty-state__text">{historyError}</p>
+          <div className="empty-state__actions">
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => setHistoryRetryTick((tick) => tick + 1)}
+            >
+              Tentar novamente
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={() => navigate("/conversations")}
+            >
+              Voltar para suas conversas
+            </button>
+          </div>
         </div>
       </main>
     );

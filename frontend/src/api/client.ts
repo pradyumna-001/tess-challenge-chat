@@ -274,6 +274,15 @@ export async function* streamChat(
   yield* parseSSEStream(response);
 }
 
+export class HistoryFetchError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`Failed to fetch history: ${status}`);
+    this.name = "HistoryFetchError";
+    this.status = status;
+  }
+}
+
 /**
  * Fetch the persisted message history for a conversation via SSE replay.
  * Yields `message` frames, then a `done` frame.
@@ -289,7 +298,7 @@ export async function* fetchHistory(
     if (response.status === 401) {
       throw new Error("unauthorized");
     }
-    throw new Error(`Failed to fetch history: ${response.status}`);
+    throw new HistoryFetchError(response.status);
   }
 
   yield* parseSSEStream(response);
