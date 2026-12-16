@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import ChatView from "../../src/pages/ChatView";
 import {
   fetchHistory,
   streamChat,
+  deleteConversation,
   type SSEEvent,
 } from "../../src/api/client";
 
@@ -16,6 +17,7 @@ vi.mock("../../src/api/client", async (importOriginal) => {
     ...actual,
     fetchHistory: vi.fn(),
     streamChat: vi.fn(),
+    deleteConversation: vi.fn(),
   };
 });
 
@@ -46,10 +48,13 @@ function renderChatView() {
 beforeEach(() => {
   vi.mocked(fetchHistory).mockReset().mockImplementation(emptyHistory);
   vi.mocked(streamChat).mockReset();
+  vi.mocked(deleteConversation).mockReset();
+  vi.spyOn(window, "alert").mockImplementation(() => {});
 });
 
 afterEach(() => {
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe("ChatView", () => {
@@ -160,5 +165,114 @@ describe("ChatView", () => {
     expect(fetchHistory).toHaveBeenNthCalledWith(1, "conv-1");
     expect(fetchHistory).toHaveBeenNthCalledWith(2, "conv-2");
     expect(fetchHistory).toHaveBeenNthCalledWith(3, "conv-1");
+  });
+
+  describe("delete conversation", () => {
+    beforeEach(() => {
+      vi.mocked(fetchHistory).mockImplementation(async function* () {
+        yield { type: "message", data: { role: "user", content: "Olá" } };
+        yield { type: "message", data: { role: "assistant", content: "Oi!" } };
+        yield { type: "done", data: { latency_ms: 0 } };
+      });
+    });
+
+    it("opens delete confirmation modal when delete button in header is clicked", async () => {
+      const user = userEvent.setup();
+      renderChatView();
+
+      // Wait for history to load and messages to appear
+      await waitFor(() => {
+        expect(screen.getByText("Olá")).toBeInTheDocument();
+      });
+
+      // Click delete button in header (trash icon)
+      const deleteButton = screen.getByRole("button", { name: /excluir esta conversa/i });
+      await user.click(deleteButton);
+
+      // Modal should appear
+      await waitFor(() => {
+        expect(screen.getByText(/excluir conversa\?/i)).toBeInTheDocument();
+      });
+      expect(screen.getByText(/o histórico será apagado/i)).toBeInTheDocument();
+    });
+
+    it("cancels delete when cancel button is clicked", async () => {
+      const user = userEvent.setup();
+      renderChatView();
+
+      await waitFor(() => {
+        expect(screen.getByText("Olá")).toBeInTheDocument();
+      });
+
+      const deleteButton = screen.getByRole("button", { name: /excluir esta conversa/i });
+      await user.click(deleteButton);
+
+      await waitFor(() => {
+        expect(screen.getByText(/excluir conversa\?/i)).toBeInTheDocument();
+      });
+
+      const cancelButton = screen.getByRole("button", { name: /cancelar/i });
+      await user.click(cancelButton);
+
+      await waitFor(() => {
+        expect(screen.queryByText(/excluir conversa\?/i)).not.toBeInTheDocument();
+      });
+      expect(vi.mocked(deleteConversation)).not.toHaveBeenCalled();
+    });
+
+    it("confirms delete and calls deleteConversation API", async () => {
+      vi.mocked(deleteConversation).mockResolvedValueOnce(undefined);
+
+      const user = userEvent.setup();
+      renderChatView();
+
+      await waitFor(() => {
+        expect(screen.getByText("Olá")).toBeInTheDocument();
+      });
+
+      const deleteButton = screen.getByRole("button", { name: /excluir esta conversa/i });
+      await user.click(deleteButton);
+
+      await waitFor(() => {
+        expect(screen.getByText(/excluir conversa\?/i)).toBeInTheDocument();
+      });
+
+      const confirmButton = screen.getByRole("button", { name: /excluir$/i });
+      await user.click(confirmButton);
+
+      // Allow async function to process
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      // ChatView calls deleteConversation directly with just the conversationId
+      expect(vi.mocked(deleteConversation)).toHaveBeenCalledWith("conv-1");
+    });
+
+    it("shows error in modal when delete fails", async () => {
+      vi.mocked(deleteConversation).mockRejectedValueOnce(new Error("Failed to delete"));
+
+      const user = userEvent.setup();
+      renderChatView();
+
+      await waitFor(() => {
+        expect(screen.getByText("Olá")).toBeInTheDocument();
+      });
+
+      const deleteButton = screen.getByRole("button", { name: /excluir esta conversa/i });
+      await user.click(deleteButton);
+
+      await waitFor(() => {
+        expect(screen.getByText(/excluir conversa\?/i)).toBeInTheDocument();
+      });
+
+      const confirmButton = screen.getByRole("button", { name: /excluir$/i });
+      await user.click(confirmButton);
+
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      // Error should be displayed in the modal (uses err.message from the caught error)
+      await waitFor(() => {
+        expect(screen.getByText(/Failed to delete/i)).toBeInTheDocument();
+      });
+    });
   });
 });

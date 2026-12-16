@@ -40,6 +40,8 @@ beforeEach(() => {
   vi.mocked(createConversation).mockClear();
   vi.mocked(deleteConversation).mockClear();
   queryClient.clear();
+  // Mock window.alert for error handling tests
+  vi.spyOn(window, "alert").mockImplementation(() => {});
   // Default: conversations list is empty.
   vi.mocked(apiClient).mockResolvedValue(
     new Response(JSON.stringify([]), { status: 200 })
@@ -48,6 +50,7 @@ beforeEach(() => {
 
 afterEach(() => {
   sessionStorage.removeItem("trilha_token");
+  vi.restoreAllMocks();
 });
 
 function renderChatList() {
@@ -128,5 +131,101 @@ describe("ChatList", () => {
     });
 
     expect(navigateMock).toHaveBeenCalledWith("/chat/c1");
+  });
+
+  describe("delete conversation", () => {
+    const conversations = [
+      { id: "c1", title: "Conversa 1", updated_at: "2026-12-15T09:00:00Z" },
+      { id: "c2", title: "Conversa 2", updated_at: "2026-12-15T09:30:00Z" },
+    ];
+
+    beforeEach(async () => {
+      vi.mocked(apiClient).mockResolvedValueOnce(
+        new Response(JSON.stringify(conversations), { status: 200 })
+      );
+      renderChatList();
+      await waitFor(() => {
+        expect(screen.getByText("Conversa 1")).toBeInTheDocument();
+      });
+    });
+
+    it("opens delete confirmation modal when delete button is clicked", async () => {
+      const deleteButton = screen.getByRole("button", { name: /excluir conversa 1/i });
+      act(() => {
+        fireEvent.click(deleteButton);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText(/excluir conversa\?/i)).toBeInTheDocument();
+      });
+      expect(screen.getByText(/o histórico será apagado/i)).toBeInTheDocument();
+    });
+
+    it("cancels delete when cancel button is clicked", async () => {
+      const deleteButton = screen.getByRole("button", { name: /excluir conversa 1/i });
+      act(() => {
+        fireEvent.click(deleteButton);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText(/excluir conversa\?/i)).toBeInTheDocument();
+      });
+
+      const cancelButton = screen.getByRole("button", { name: /cancelar/i });
+      act(() => {
+        fireEvent.click(cancelButton);
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByText(/excluir conversa\?/i)).not.toBeInTheDocument();
+      });
+      expect(vi.mocked(deleteConversation)).not.toHaveBeenCalled();
+    });
+
+    it("confirms delete and calls deleteConversation API", async () => {
+      vi.mocked(deleteConversation).mockResolvedValueOnce(undefined);
+
+      const deleteButton = screen.getByRole("button", { name: /excluir conversa 1/i });
+      act(() => {
+        fireEvent.click(deleteButton);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText(/excluir conversa\?/i)).toBeInTheDocument();
+      });
+
+      const confirmButton = screen.getByRole("button", { name: /excluir$/i });
+      await act(async () => {
+        fireEvent.click(confirmButton);
+      });
+
+      // Allow mutation to process
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      // TanStack Query calls mutationFn with (variables, { client, meta, mutationKey })
+      expect(vi.mocked(deleteConversation)).toHaveBeenCalledWith("c1", expect.any(Object));
+    });
+
+    it("shows error when delete fails", async () => {
+      vi.mocked(deleteConversation).mockRejectedValueOnce(new Error("Failed to delete"));
+
+      const deleteButton = screen.getByRole("button", { name: /excluir conversa 1/i });
+      act(() => {
+        fireEvent.click(deleteButton);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText(/excluir conversa\?/i)).toBeInTheDocument();
+      });
+
+      const confirmButton = screen.getByRole("button", { name: /excluir$/i });
+      act(() => {
+        fireEvent.click(confirmButton);
+      });
+
+      await waitFor(() => {
+        expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("Erro ao excluir"));
+      });
+    });
   });
 });

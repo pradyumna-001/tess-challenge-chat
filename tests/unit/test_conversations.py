@@ -14,10 +14,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app
 from app.api.deps import get_current_manager
 from app.db.session import get_db
-from app.db.models import AuditEvent, Conversation, Message, Share
+from app.main import app
 
 
 def _mock_session(conversations, user_id=None):
@@ -176,7 +175,7 @@ def _mock_session_with_counts(conversation, message_count=0, share_count=0):
     # Mock the conversation lookup
     conv_result = MagicMock()
     conv_result.scalar_one_or_none.return_value = conversation
-    
+
     # Mock message count
     msg_count_result = MagicMock()
     msg_count_result.scalar_one.return_value = message_count
@@ -218,7 +217,7 @@ def _mock_session_with_user_check(conversation, user_id, message_count=0, share_
         conv_result.scalar_one_or_none.return_value = conversation
     else:
         conv_result.scalar_one_or_none.return_value = None
-    
+
     # Mock message count
     msg_count_result = MagicMock()
     msg_count_result.scalar_one.return_value = message_count

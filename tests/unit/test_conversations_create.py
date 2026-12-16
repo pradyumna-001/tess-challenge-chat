@@ -16,9 +16,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app
 from app.api.deps import get_current_manager
 from app.db.session import get_db
+from app.main import app
 
 
 def _mock_session(conversations=None, user_id=None):
