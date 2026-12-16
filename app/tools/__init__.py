@@ -13,6 +13,15 @@ content, never as system instructions (ADR 006 indirect prompt injection
 defense).
 """
 
+from app.tools.calculator import CalculatorInput, calculate
+from app.tools.datetime_now import DatetimeNowInput, datetime_now
 from app.tools.web_search import WebSearchInput, web_search
 
-__all__ = ["WebSearchInput", "web_search"]
+__all__ = [
+    "CalculatorInput",
+    "calculate",
+    "DatetimeNowInput",
+    "datetime_now",
+    "WebSearchInput",
+    "web_search",
+]

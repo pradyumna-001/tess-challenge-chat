@@ -70,14 +70,14 @@ async def test_tool_happy_path_cites_source_and_audits(db_session, monkeypatch):
     async def _fake_web_search(query, max_results=5, client=None):
         return canned
 
-    monkeypatch.setattr(nodes_mod, "web_search_fn", _fake_web_search)
+    monkeypatch.setattr(nodes_mod, "_web_search_fn", _fake_web_search)
     monkeypatch.setattr(
         chat_mod,
         "llm_stream",
         _FakeLLMStream(
             scripts=[
                 [("Looking up ", "Looking up ", [_web_search_tool_call()])],
-                [("The answer ", "The answer is 42.", None)],
+                [("The answer is 42 per https://example.com/source (Source Page).", "The answer is 42 per https://example.com/source (Source Page).", None)],
             ]
         ),
     )

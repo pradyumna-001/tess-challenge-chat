@@ -82,13 +82,13 @@ def _override_current_user(user):
 
 
 def _fake_llm_stream(deltas):
-    """Async generator yielding ``(delta, accumulated)`` pairs."""
+    """Async generator yielding ``(delta, accumulated, tool_calls)`` triples."""
 
-    async def _gen(state, client=None):
+    async def _gen(state, client=None, **kwargs):
         accumulated = ""
         for delta in deltas:
             accumulated += delta
-            yield delta, accumulated
+            yield delta, accumulated, None
 
     return _gen
 
@@ -157,10 +157,10 @@ def test_send_message_persists_usage_in_completion_audit(client, monkeypatch):
     conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
     session = _mock_session(conversation=conversation, messages=[])
 
-    async def _stream_with_usage(state):
+    async def _stream_with_usage(state, **kwargs):
         state["tokens_used"] = 42
-        yield ("A capital ", "A capital ")
-        yield ("is Brasilia.", "A capital is Brasilia.")
+        yield ("A capital ", "A capital ", None)
+        yield ("is Brasilia.", "A capital is Brasilia.", None)
 
     monkeypatch.setattr(chat_mod, "llm_stream", _stream_with_usage)
 
@@ -229,8 +229,8 @@ def test_send_message_stream_error(client, monkeypatch):
     conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
     session = _mock_session(conversation=conversation, messages=[])
 
-    async def _failing_stream(state, client=None):
-        yield ("partial ", "partial ")
+    async def _failing_stream(state, client=None, **kwargs):
+        yield ("partial ", "partial ", None)
         raise RuntimeError("NIM blew up")
 
     monkeypatch.setattr(chat_mod, "llm_stream", _failing_stream)

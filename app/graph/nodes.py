@@ -10,6 +10,7 @@ The LLM is NVIDIA NIM, reached through its OpenAI-compatible endpoint.
 
 from __future__ import annotations
 
+import inspect
 import time
 from typing import Any, AsyncGenerator, Tuple
 
@@ -17,8 +18,12 @@ from openai import AsyncOpenAI
 
 from app.core.config import settings
 from app.graph.state import AgentState
-from app.tools.web_search import WebSearchInput
-from app.tools.web_search import web_search as web_search_fn
+from app.tools.calculator import CalculatorInput as _CalculatorInput
+from app.tools.calculator import calculate as _calculate_fn
+from app.tools.datetime_now import DatetimeNowInput as _DatetimeInput
+from app.tools.datetime_now import datetime_now as _datetime_fn
+from app.tools.web_search import WebSearchInput as _WebSearchInput
+from app.tools.web_search import web_search as _web_search_fn
 
 # --- Tool registry (OpenAI function-calling schema) -------------------------
 # M3 Tier 1 + Tier 2 tools. Each schema is the Pydantic input schema rendered
@@ -30,13 +35,33 @@ TOOLS: list[dict[str, Any]] = [
             "name": "web_search",
             "description": "Search the web for current information. Returns "
             "title, URL, and snippet for each result; cite sources in the answer.",
-            "parameters": WebSearchInput.model_json_schema(),
+            "parameters": _WebSearchInput.model_json_schema(),
         },
-    }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "calculator",
+            "description": "Evaluate a arithmetic expression safely. Supports "
+            "+ - * / // % ** and parentheses. No raw eval.",
+            "parameters": _CalculatorInput.model_json_schema(),
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "datetime_now",
+            "description": "Get the current server time in a given IANA "
+            "timezone (default America/Sao_Paulo).",
+            "parameters": _DatetimeInput.model_json_schema(),
+        },
+    },
 ]
 
-_TOOL_NAME_TO_FN = {
-    "web_search": web_search_fn,
+_TOOL_NAME_TO_FN: dict[str, Any] = {
+    "web_search": _web_search_fn,
+    "calculator": _calculate_fn,
+    "datetime_now": _datetime_fn,
 }
 
 _client = AsyncOpenAI(
@@ -178,11 +203,11 @@ async def llm_reason(state: AgentState) -> AgentState:
 async def tool_execute(state: AgentState) -> AgentState:
     """Execute tool calls requested by the LLM.
 
-    Runs each requested tool against the registered tool registry (M3:
-    ``web_search``). Each call gets a typed result with source citation on
-    success, or a typed error on failure so the chat can continue degraded.
-
-    Appends ``tool_results`` that are fed back to the LLM in the next turn.
+    Routes each requested tool through the single ``_TOOL_NAME_TO_FN``
+    registry (M3: ``web_search``, ``calculator``, ``datetime_now``). Each
+    call gets a typed result on success or a typed error on failure so the
+    chat can continue degraded. Appends ``tool_results`` that are fed back
+    to the LLM in the next turn.
     """
     results = []
     for call in state.get("tool_calls") or []:
@@ -191,14 +216,17 @@ async def tool_execute(state: AgentState) -> AgentState:
         raw_args = (call.get("function") or {}).get("arguments", "{}")
         args = raw_args if isinstance(raw_args, dict) else _parse_args(raw_args)
 
-        if tool_name == "web_search":
-            result = await _run_web_search(args)
-        else:
+        runner = _TOOL_RUNNERS.get(tool_name)
+        if runner is None:
             result = {
                 "content": f"tool '{tool_name}' not available in this build",
                 "error": "tool_not_available",
                 "error_type": "tool_not_available",
             }
+        elif inspect.iscoroutinefunction(runner):
+            result = await runner(args)
+        else:
+            result = runner(args)
 
         results.append(
             {
@@ -238,7 +266,7 @@ async def _run_web_search(args: dict[str, Any]) -> dict[str, Any]:
             "error": "web_search requires a non-empty query",
             "error_type": "tool_invalid_input",
         }
-    output = await web_search_fn(query.strip(), max_results)
+    output = await _web_search_fn(query.strip(), max_results)
     if output.error:
         return {
             "content": "",
@@ -257,6 +285,54 @@ async def _run_web_search(args: dict[str, Any]) -> dict[str, Any]:
         "source_url": output.source_url,
         "title": output.title,
     }
+
+
+def _run_calculator(args: dict[str, Any]) -> dict[str, Any]:
+    """Run calculator with validation and typed error handling."""
+    expression = args.get("expression", "")
+    if not isinstance(expression, str) or not expression.strip():
+        return {
+            "content": "",
+            "error": "calculator requires a non-empty expression",
+            "error_type": "tool_invalid_input",
+        }
+    output = _calculate_fn(expression.strip())
+    if output.error:
+        return {
+            "content": "",
+            "error": output.error,
+            "error_type": output.error_type or "tool_calculation_error",
+        }
+    return {"content": output.content}
+
+
+def _run_datetime_now(args: dict[str, Any]) -> dict[str, Any]:
+    """Run datetime_now with validation and typed error handling."""
+    timezone = args.get("timezone") or "America/Sao_Paulo"
+    if not isinstance(timezone, str):
+        timezone = "America/Sao_Paulo"
+    output = _datetime_fn(timezone)
+    if output.error:
+        return {
+            "content": "",
+            "error": output.error,
+            "error_type": output.error_type or "tool_invalid_input",
+        }
+    return {
+        "content": f"Current time ({output.timezone}): {output.content}",
+        "timezone": output.timezone,
+    }
+
+
+# --- Tool runner registry (single lookup, no name-based elif drift) ---------
+# Each runner takes the validated ``args`` dict and returns a typed result
+# dict (``{content, error, error_type, source_url, title}``). Runners may be
+# sync or async; ``tool_execute`` handles both through one dispatch path.
+_TOOL_RUNNERS: dict[str, Any] = {
+    "web_search": _run_web_search,
+    "calculator": _run_calculator,
+    "datetime_now": _run_datetime_now,
+}
 
 
 async def respond(state: AgentState) -> AgentState:
