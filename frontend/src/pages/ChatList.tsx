@@ -39,79 +39,98 @@ export default function ChatList() {
 
   if (isLoading) {
     return (
-      <div style={{ padding: "2rem", textAlign: "center" }}>Carregando conversas…</div>
+      <main className="page page--centered">
+        <div className="streaming-indicator">
+          <span className="streaming-indicator__dots" aria-hidden="true">
+            <span className="streaming-indicator__dot"></span>
+            <span className="streaming-indicator__dot"></span>
+            <span className="streaming-indicator__dot"></span>
+          </span>
+          <span>Carregando conversas…</span>
+        </div>
+      </main>
     );
   }
 
   if (error) {
     return (
-      <div style={{ padding: "2rem", textAlign: "center", color: "#c00" }}>
-        Erro ao carregar conversas.{error.message && " " + error.message}
-      </div>
+      <main className="page page--centered">
+        <div role="alert" className="alert alert--error">
+          Erro ao carregar conversas.{error.message && " " + error.message}
+        </div>
+      </main>
     );
   }
 
   return (
-    <div style={{ padding: "2rem", maxWidth: "800px", margin: "0 auto" }}>
-      <header
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: "1.5rem",
-        }}
-      >
-        <h1>Trilha — Suas conversas</h1>
-        <LogoutButton />
+    <main className="page">
+      <header className="header">
+        <h1 className="header__title">Trilha — Suas conversas</h1>
+        <div className="header__actions">
+          <LogoutButton />
+        </div>
       </header>
 
-      <button
-        onClick={handleCreate}
-        aria-label={createMutation.isPending ? "Criando conversa…" : "Nova conversa"}
-        disabled={createMutation.isPending}
-        style={{
-          marginBottom: "1.5rem",
-          padding: "0.6rem 1.2rem",
-          fontSize: "1rem",
-          cursor: "pointer",
-        }}
-      >
-        {createMutation.isPending ? "Criando…" : "Nova conversa"}
-      </button>
-
       {conversations.length === 0 && (
-        <p style={{ color: "#666" }}>Nenhuma conversa ainda. Crie uma nova para começar.</p>
+        <div className="empty-state" role="status">
+          <svg className="empty-state__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+          <p className="empty-state__title">Nenhuma conversa ainda</p>
+          <p className="empty-state__subtitle">Crie uma nova conversa para começar a trilha.</p>
+          <button
+            onClick={handleCreate}
+            aria-label={createMutation.isPending ? "Criando conversa…" : "Nova conversa"}
+            disabled={createMutation.isPending}
+            className="btn btn--primary"
+          >
+            {createMutation.isPending ? "Criando…" : "Nova conversa"}
+          </button>
+        </div>
       )}
 
-      <ul
-        style={{
-          listStyle: "none",
-          padding: 0,
-        }}
-      >
+      {conversations.length > 0 && (
+        <button
+          onClick={handleCreate}
+          aria-label={createMutation.isPending ? "Criando conversa…" : "Nova conversa"}
+          disabled={createMutation.isPending}
+          className="btn btn--primary mb-4"
+        >
+          {createMutation.isPending ? "Criando…" : "Nova conversa"}
+        </button>
+      )}
+
+      <ul className="conversation-list" role="list" aria-label="Lista de conversas">
         {conversations.map((conv) => (
           <li
             key={conv.id}
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              padding: "0.75rem 1rem",
-              borderBottom: "1px solid #eee",
-              cursor: "pointer",
-            }}
+            className="conversation-item"
             onClick={() => navigate(`/chat/${conv.id}`)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                navigate(`/chat/${conv.id}`);
+              }
+            }}
           >
-            <div>
-              <div style={{ fontWeight: 600 }}>{conv.title || "Conversa sem título"}</div>
-              <div style={{ fontSize: "0.85rem", color: "#666" }}>
-                {new Date(conv.updated_at).toLocaleString()}
+            <div className="conversation-item__content">
+              <div className="conversation-item__title">
+                {conv.title || "Conversa sem título"}
+              </div>
+              <div className="conversation-item__meta">
+                <time dateTime={conv.updated_at}>
+                  {new Date(conv.updated_at).toLocaleString()}
+                </time>
               </div>
             </div>
-            <span style={{ color: "#999" }}>▸</span>
+            <svg className="conversation-item__chevron" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M9 18l6-6-6-6"/>
+            </svg>
           </li>
         ))}
       </ul>
-    </div>
+    </main>
   );
 }

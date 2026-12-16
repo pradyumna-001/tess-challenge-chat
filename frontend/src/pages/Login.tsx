@@ -43,37 +43,52 @@ export default function Login() {
   }
 
   return (
-    <div style={{ padding: "2rem", maxWidth: "400px", margin: "0 auto" }}>
-      <h1>Entrar — Trilha</h1>
-      {error && <p role="alert" style={{ color: "#c00" }}>{error}</p>}
-      <form onSubmit={handleLogin}>
-        <div style={{ marginBottom: "1rem" }}>
-          <label htmlFor="email">E-mail</label><br />
-          <input
-            id="email"
-            type="email"
-            name="email"
-            required
-            style={{ width: "100%", padding: "0.5rem" }}
-          />
-        </div>
-        <div style={{ marginBottom: "1rem" }}>
-          <label htmlFor="senha">Senha</label><br />
-          <input
-            id="senha"
-            type="password"
-            name="password"
-            required
-            style={{ width: "100%", padding: "0.5rem" }}
-          />
-        </div>
-        <button type="submit" disabled={loading}>
-          {loading ? "Entrando…" : "Entrar"}
-        </button>
-      </form>
-      <p style={{ marginTop: "1rem", fontSize: "0.9rem" }}>
-        Token é armazenado apenas na sessão da aba (sessionStorage).
-      </p>
-    </div>
+    <main className="page page--centered">
+      <section className="login-card" aria-labelledby="login-title">
+        <h1 id="login-title" className="login-card__title">Entrar — Trilha</h1>
+
+        {error && (
+          <div role="alert" className="alert alert--error mb-4">
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={handleLogin} noValidate>
+          <div className="form-group">
+            <label htmlFor="email" className="form-label">E-mail</label>
+            <input
+              id="email"
+              type="email"
+              name="email"
+              required
+              autoComplete="email"
+              className="form-input"
+              placeholder="seu@email.com"
+            />
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="senha" className="form-label">Senha</label>
+            <input
+              id="senha"
+              type="password"
+              name="password"
+              required
+              autoComplete="current-password"
+              className="form-input"
+              placeholder="••••••••"
+            />
+          </div>
+
+          <button type="submit" className="btn btn--primary w-full" disabled={loading}>
+            {loading ? "Entrando…" : "Entrar"}
+          </button>
+        </form>
+
+        <p className="login-card__note">
+          Token é armazenado apenas na sessão da aba (sessionStorage).
+        </p>
+      </section>
+    </main>
   );
 }

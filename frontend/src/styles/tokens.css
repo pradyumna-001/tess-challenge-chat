@@ -1,0 +1,261 @@
+/**
+ * Trilha Design System — Design Tokens
+ *
+ * Concept: a trail through terrain — path, waypoints, footprints.
+ * The conversation is a trail that is never lost; the audit is its track log.
+ *
+ * Light/Dark via prefers-color-scheme, no JS toggle needed.
+ */
+
+/* ============================================================================
+   1. COLOR PALETTE — Light (default)
+   ============================================================================ */
+:root {
+  /* Base */
+  --color-bg: #FAF8F4;           /* warm off-white */
+  --color-surface: #FFFFFF;       /* white cards */
+  --color-ink: #1C2321;           /* near-black, green-tinted */
+  --color-muted: #5C6660;         /* muted text */
+  --color-border: #E6E1D8;        /* subtle borders */
+
+  /* Brand */
+  --color-primary: #1F6F54;       /* trail green (mata/serra) */
+  --color-primary-hover: #185944;
+  --color-primary-light: #E8F4F0; /* 10% primary for backgrounds */
+  --color-accent: #C98A2D;        /* ochre (terra) — citations, highlights */
+  --color-accent-hover: #A67324;
+  --color-accent-light: #FDF6EC;  /* 10% accent for backgrounds */
+
+  /* Semantic */
+  --color-success: #1F6F54;
+  --color-warning: #C98A2D;
+  --color-error: #8B2E2E;         /* calm red-brown */
+  --color-error-bg: #FDF2F2;
+  --color-error-border: #E8C0C0;
+
+  /* Focus */
+  --color-focus: #1F6F54;
+  --color-focus-ring: rgba(31, 111, 84, 0.4);
+
+  /* Chat specific */
+  --color-user-bubble: #E8F4F0;   /* soft green tint for user messages */
+  --color-user-bubble-text: #1C2321;
+  --color-assistant-text: #1C2321;
+  --color-citation-chip-bg: #FDF6EC;
+  --color-citation-chip-text: #A67324;
+  --color-citation-chip-border: #F0E0C0;
+
+  /* Tool/waypoint cards */
+  --color-tool-card-bg: #FAF8F4;
+  --color-tool-card-border: #E6E1D8;
+
+  /* Loading/streaming */
+  --color-streaming-dots: #1F6F54;
+
+  /* Disabled */
+  --color-disabled-bg: #F0EEE8;
+  --color-disabled-text: #99948C;
+  --color-disabled-border: #E6E1D8;
+}
+
+/* ============================================================================
+   2. COLOR PALETTE — Dark (prefers-color-scheme)
+   ============================================================================ */
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* Base */
+    --color-bg: #121613;            /* very dark green-black */
+    --color-surface: #1A1F1C;       /* dark card surface */
+    --color-ink: #EDEBE6;           /* warm off-white */
+    --color-muted: #8A9690;         /* muted text */
+    --color-border: #2A332E;        /* subtle borders */
+
+    /* Brand */
+    --color-primary: #3FA37E;       /* brighter trail green */
+    --color-primary-hover: #52B88F;
+    --color-primary-light: #1A2E26; /* 15% primary for backgrounds */
+    --color-accent: #D9A44A;        /* brighter ochre */
+    --color-accent-hover: #E8B560;
+    --color-accent-light: #2E261A;  /* 15% accent for backgrounds */
+
+    /* Semantic */
+    --color-success: #3FA37E;
+    --color-warning: #D9A44A;
+    --color-error: #C45A5A;         /* calm red-brown light */
+    --color-error-bg: #2E1A1A;
+    --color-error-border: #5A3333;
+
+    /* Focus */
+    --color-focus: #3FA37E;
+    --color-focus-ring: rgba(63, 163, 126, 0.4);
+
+    /* Chat specific */
+    --color-user-bubble: #1A2E26;   /* dark green tint for user messages */
+    --color-user-bubble-text: #EDEBE6;
+    --color-assistant-text: #EDEBE6;
+    --color-citation-chip-bg: #2E261A;
+    --color-citation-chip-text: #D9A44A;
+    --color-citation-chip-border: #4A3D22;
+
+    /* Tool/waypoint cards */
+    --color-tool-card-bg: #1A1F1C;
+    --color-tool-card-border: #2A332E;
+
+    /* Loading/streaming */
+    --color-streaming-dots: #3FA37E;
+
+    /* Disabled */
+    --color-disabled-bg: #242A26;
+    --color-disabled-text: #5A645E;
+    --color-disabled-border: #2A332E;
+  }
+}
+
+/* ============================================================================
+   3. TYPOGRAPHY
+   ============================================================================ */
+:root {
+  /* Font families */
+  --font-display: "Fraunces", "Source Serif Pro", Georgia, serif;
+  --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", "SF Mono", ui-monospace, monospace;
+
+  /* Font sizes (16px base) */
+  --text-xs: 0.75rem;      /* 12px */
+  --text-sm: 0.875rem;     /* 14px */
+  --text-base: 1rem;       /* 16px */
+  --text-lg: 1.125rem;     /* 18px */
+  --text-xl: 1.25rem;      /* 20px */
+  --text-2xl: 1.5rem;      /* 24px */
+  --text-3xl: 2rem;        /* 32px */
+
+  /* Line heights */
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.6;
+  --leading-loose: 1.75;
+
+  /* Font weights */
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+}
+
+/* ============================================================================
+   4. SPACING (4px base unit)
+   ============================================================================ */
+:root {
+  --space-1: 0.25rem;  /* 4px */
+  --space-2: 0.5rem;   /* 8px */
+  --space-3: 0.75rem;  /* 12px */
+  --space-4: 1rem;     /* 16px */
+  --space-5: 1.25rem;  /* 20px */
+  --space-6: 1.5rem;   /* 24px */
+  --space-8: 2rem;     /* 32px */
+  --space-10: 2.5rem;  /* 40px */
+  --space-12: 3rem;    /* 48px */
+}
+
+/* ============================================================================
+   5. BORDER RADIUS
+   ============================================================================ */
+:root {
+  --radius-sm: 0.375rem;    /* 6px */
+  --radius-md: 0.5rem;      /* 8px */
+  --radius-lg: 0.75rem;     /* 12px */
+  --radius-xl: 1rem;        /* 16px */
+  --radius-2xl: 1.5rem;     /* 24px */
+  --radius-full: 9999px;    /* pill */
+}
+
+/* ============================================================================
+   6. SHADOWS
+   ============================================================================ */
+:root {
+  --shadow-sm: 0 1px 2px rgba(28, 35, 33, 0.05);
+  --shadow-md: 0 4px 12px rgba(28, 35, 33, 0.08);
+  --shadow-lg: 0 8px 24px rgba(28, 35, 33, 0.1);
+}
+
+/* ============================================================================
+   7. TRANSITIONS
+   ============================================================================ */
+:root {
+  --transition-fast: 120ms ease;
+  --transition-normal: 180ms ease;
+  --transition-slow: 250ms ease;
+}
+
+/* ============================================================================
+   8. LAYOUT CONSTRAINTS
+   ============================================================================ */
+:root {
+  --max-width-content: 720px;    /* chat content width */
+  --max-width-page: 800px;       /* page container width */
+  --composer-height: auto;       /* dynamic */
+}
+
+/* ============================================================================
+   9. Z-INDEX SCALE
+   ============================================================================ */
+:root {
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-modal: 300;
+  --z-toast: 400;
+  --z-tooltip: 500;
+}
+
+/* ============================================================================
+   10. GLOBAL RESET & BASE STYLES
+   ============================================================================ */
+* {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: var(--text-base);
+  line-height: var(--leading-relaxed);
+  color: var(--color-ink);
+  background-color: var(--color-bg);
+  min-height: 100vh;
+}
+
+/* Focus visible for accessibility */
+:focus-visible {
+  outline: none;
+  ring: 2px solid var(--color-focus);
+  ring-offset: 2px;
+  ring-offset-color: var(--color-bg);
+}
+
+/* Selection */
+::selection {
+  background-color: var(--color-primary-light);
+  color: var(--color-ink);
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background-color: var(--color-border);
+  border-radius: var(--radius-full);
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--color-muted);
+}

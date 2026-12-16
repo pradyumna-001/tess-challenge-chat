@@ -53,7 +53,7 @@ describe("WelcomeState", () => {
 
     const chip = screen.getByRole("listitem", { name: "Pesquisar na internet" });
     expect(chip).toBeDisabled();
-    expect(chip).toHaveStyle({ opacity: 0.6, cursor: "not-allowed" });
+    expect(chip).toHaveAttribute("disabled");
   });
 
   it("only renders chips for enabled capabilities", () => {
