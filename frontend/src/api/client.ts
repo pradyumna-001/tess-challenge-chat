@@ -274,10 +274,6 @@ export async function* streamChat(
   yield* parseSSEStream(response);
 }
 
-/**
- * Fetch the persisted message history for a conversation via SSE replay.
- * Yields `message` frames, then a `done` frame.
- */
 export class HistoryFetchError extends Error {
   readonly status: number;
   constructor(status: number) {
@@ -287,6 +283,10 @@ export class HistoryFetchError extends Error {
   }
 }
 
+/**
+ * Fetch the persisted message history for a conversation via SSE replay.
+ * Yields `message` frames, then a `done` frame.
+ */
 export async function* fetchHistory(
   conversationId: string
 ): AsyncGenerator<SSEEvent> {

@@ -89,7 +89,9 @@ export default function ChatView() {
           } else if (event.type === "done") {
             break;
           } else if (event.type === "error") {
-            setHistoryError(event.data.message);
+            setHistoryError(
+              "Não foi possível carregar esta conversa agora. Tente novamente em instantes."
+            );
             break;
           }
         }
