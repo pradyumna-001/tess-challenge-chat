@@ -295,19 +295,44 @@ async def send_message(
                     )
                 await db.commit()
 
-                # Append tool results as tool messages so the LLM can answer
-                # using the cited sources.
-                tool_msg_parts = []
+                # OpenAI tool-calling contract: the assistant message that
+                # requested the tools (carrying the tool_calls collected in
+                # the first pass), then one tool message per result, each
+                # with tool_call_id matching the call it answers. A tool
+                # error goes in as the content of its own tool message,
+                # never as a loose message.
+                state["messages"].append(
+                    {
+                        "role": "assistant",
+                        "content": full_response or None,
+                        "tool_calls": [
+                            {
+                                "id": tc.get("id"),
+                                "type": "function",
+                                "function": {
+                                    "name": (tc.get("function") or {}).get(
+                                        "name", "unknown"
+                                    ),
+                                    "arguments": (tc.get("function") or {}).get(
+                                        "arguments", "{}"
+                                    ),
+                                },
+                            }
+                            for tc in tool_calls
+                        ],
+                    }
+                )
                 for tr in tool_results:
                     content = tr.get("content") or ""
                     if tr.get("error"):
                         content = f"[tool error: {tr['error']}]"
-                    tool_msg_parts.append(
-                        f"[{tr.get('tool_name')}] {content}"
+                    state["messages"].append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tr.get("tool_call_id"),
+                            "content": content,
+                        }
                     )
-                state["messages"].append(
-                    {"role": "tool", "content": "\n".join(tool_msg_parts)}
-                )
                 state["user_message"] = None
 
                 # Second LLM pass: incorporate tool results into the final
