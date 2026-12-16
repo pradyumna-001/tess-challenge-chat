@@ -14,6 +14,20 @@ describe("prepareStreamingContent", () => {
   it("terminates a partial list line", () => {
     expect(prepareStreamingContent("- item")).toBe("- item\n");
   });
+
+  it("closes an open tilde fence with tildes", () => {
+    expect(prepareStreamingContent("~~~py\nprint(1)")).toBe("~~~py\nprint(1)\n~~~\n");
+  });
+
+  it("does not treat a fence line with an info string as a closer", () => {
+    const content = "```md\n```py\nexemplo";
+    expect(prepareStreamingContent(content)).toBe(content + "\n```\n");
+  });
+
+  it("handles two sequential fences, second left open", () => {
+    const content = "```\na\n```\ntexto\n```\nb";
+    expect(prepareStreamingContent(content)).toBe(content + "\n```\n");
+  });
 });
 
 describe("MarkdownRenderer streaming", () => {

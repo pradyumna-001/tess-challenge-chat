@@ -332,29 +332,46 @@ const components = {
 };
 
 /**
- * MarkdownRenderer component
- *
- * @param content - Markdown content to render
- * @param isStreaming - If true, enables streaming-safe mode (rehypeRaw)
- */
-/**
  * While streaming, the tail of the content is often a partial markdown
  * construct (an unclosed code fence, a list item without its newline).
  * Rendered as-is, partial constructs show as raw text. Closing the open
  * fence and terminating the last line lets the parser render what has
  * arrived so far; the final render (isStreaming=false) is untouched.
+ *
+ * Fence tracking follows the CommonMark rule: a fence opens with ``` or
+ * ~~~ (optionally followed by an info string) and closes only with a
+ * fence of the same marker and no info string — so a ``` line inside a
+ * code block (which carries no closing role while a fence is open with
+ * an info string... ) is handled by state, not by counting.
  */
 export function prepareStreamingContent(content: string): string {
-  const fenceCount = (content.match(/^```/gm) ?? []).length;
+  let openFence: string | null = null;
+  for (const line of content.split("\n")) {
+    const fenceMatch = line.match(/^(```|~~~)(.*)$/);
+    if (!fenceMatch) continue;
+    const [, marker, info] = fenceMatch;
+    if (openFence === null) {
+      openFence = marker;
+    } else if (marker === openFence && info.trim() === "") {
+      openFence = null;
+    }
+  }
   let prepared = content;
-  if (fenceCount % 2 === 1) {
-    prepared += "\n```";
+  if (openFence !== null) {
+    prepared += `\n${openFence}`;
   }
   if (!prepared.endsWith("\n")) {
     prepared += "\n";
   }
   return prepared;
 }
+
+/**
+ * MarkdownRenderer component
+ *
+ * @param content - Markdown content to render
+ * @param isStreaming - If true, enables streaming-safe mode (rehypeRaw)
+ */
 
 export function MarkdownRenderer({
   content,
