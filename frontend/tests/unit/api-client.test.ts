@@ -87,11 +87,29 @@ describe("apiClient", () => {
     const dispatchSpy = vi.spyOn(window, "dispatchEvent");
     const fetchMock = mockFetch(new Response(null, { status: 401 }));
 
-    const res = await apiClient("/api/auth/login", { method: "POST" });
+    const res = await apiClient("/api/conversations", { method: "GET" });
 
     expect(res.status).toBe(401);
     expect(getToken()).toBeNull();
     expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "auth:unauthorized" })
+    );
+    dispatchSpy.mockRestore();
+  });
+
+  it("clears token without dispatching auth:unauthorized when disabled", async () => {
+    setToken("tok-123");
+    const dispatchSpy = vi.spyOn(window, "dispatchEvent");
+    mockFetch(new Response(null, { status: 401 }));
+
+    const res = await apiClient("/api/auth/login", {
+      method: "POST",
+      dispatchUnauthorizedEvent: false,
+    });
+
+    expect(res.status).toBe(401);
+    expect(getToken()).toBeNull();
+    expect(dispatchSpy).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "auth:unauthorized" })
     );
     dispatchSpy.mockRestore();

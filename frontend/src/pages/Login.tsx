@@ -20,6 +20,7 @@ export default function Login() {
       const response = await apiClient("/api/auth/login", {
         method: "POST",
         body: jsonBody({ email, password }),
+        dispatchUnauthorizedEvent: false,
       });
 
       if (!response.ok) {
