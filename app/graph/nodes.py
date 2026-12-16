@@ -10,6 +10,7 @@ The LLM is NVIDIA NIM, reached through its OpenAI-compatible endpoint.
 
 from __future__ import annotations
 
+import inspect
 import time
 from typing import Any, AsyncGenerator, Tuple
 
@@ -215,25 +216,17 @@ async def tool_execute(state: AgentState) -> AgentState:
         raw_args = (call.get("function") or {}).get("arguments", "{}")
         args = raw_args if isinstance(raw_args, dict) else _parse_args(raw_args)
 
-        tool_fn = _TOOL_NAME_TO_FN.get(tool_name)
-        if tool_fn is None:
+        runner = _TOOL_RUNNERS.get(tool_name)
+        if runner is None:
             result = {
                 "content": f"tool '{tool_name}' not available in this build",
                 "error": "tool_not_available",
                 "error_type": "tool_not_available",
             }
-        elif tool_name == "web_search":
-            result = await _run_web_search(args)
-        elif tool_name == "calculator":
-            result = _run_calculator(args)
-        elif tool_name == "datetime_now":
-            result = _run_datetime_now(args)
+        elif inspect.iscoroutinefunction(runner):
+            result = await runner(args)
         else:
-            result = {
-                "content": f"tool '{tool_name}' not available in this build",
-                "error": "tool_not_available",
-                "error_type": "tool_not_available",
-            }
+            result = runner(args)
 
         results.append(
             {
@@ -329,6 +322,17 @@ def _run_datetime_now(args: dict[str, Any]) -> dict[str, Any]:
         "content": f"Current time ({output.timezone}): {output.content}",
         "timezone": output.timezone,
     }
+
+
+# --- Tool runner registry (single lookup, no name-based elif drift) ---------
+# Each runner takes the validated ``args`` dict and returns a typed result
+# dict (``{content, error, error_type, source_url, title}``). Runners may be
+# sync or async; ``tool_execute`` handles both through one dispatch path.
+_TOOL_RUNNERS: dict[str, Any] = {
+    "web_search": _run_web_search,
+    "calculator": _run_calculator,
+    "datetime_now": _run_datetime_now,
+}
 
 
 async def respond(state: AgentState) -> AgentState:
