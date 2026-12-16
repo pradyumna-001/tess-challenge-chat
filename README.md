@@ -10,38 +10,40 @@ Chat with agents, compacted memory, and full audit. Tess technical challenge —
 
 | Area | Status | Evidence |
 |---|---|---|
-| Architecture decisions | ✅ Complete | 34 ADRs in `docs/adr/` |
-| Project scaffolding | ✅ Complete | M2-01 issue |
-| Database schema | ✅ Complete | M2-02 issue (14 tables via Alembic) |
-| Auth (JWT + bcrypt) | ✅ Complete | M2-03 issue |
-| Streaming chat | ✅ Complete | M2-04 issue |
-| Initial deploy | ✅ Complete | M2-05 issue (Railway Hobby; public link live) |
-| Tools (search/scrape/deterministic) | ⬜ Planned | M3-01 to M3-04 issues |
-| Vision / PDF / Sharing | ⬜ Planned | M4-01 to M4-03 issues |
-| Compaction / Credits / Audit | ⬜ Planned | M4-04 to M4-06 issues |
-| Frontend (SPA + TanStack Query) | ⬜ Planned | M2-06, M2-07, M3-04, M4-07 issues |
-| Stranger test / README / Video | ⬜ Planned | M5 issues |
-| Final delivery | ⬜ Planned | M6 issue |
-
-
----
+| Architecture decisions | ✅ Complete | 46 ADRs in `docs/adr/` |
+| Database schema | ✅ Complete | 14 tables via Alembic |
+| Auth (JWT + bcrypt) | ✅ Complete | Seeded evaluator account (see delivery note) |
+| Streaming chat (SSE) | ✅ Complete | Live on public link; markdown renders during streaming, identical after reload |
+| Frontend (React TS) | ✅ Complete | Conversations list, welcome state, not-found states, stop generation |
+| Tools: calculator + datetime | ✅ Complete | Calculator proven live (17×23+5 = 396) with audit events |
+| Tools: web search (Tavily) | ✅ Complete | Fires only for time-sensitive questions; audit shows `web_search` events; declares when sources do not support an answer |
+| Tools: web scraping (Tavily Extract) | ⚠️ Implemented, citation not reliable yet | Tool fires and audits live; extracted-content citation not consistently used in answers |
+| Audit trail UI | ✅ Complete | "Auditoria" button per conversation: events, tokens, cost, latency |
+| Credit accounting | ✅ Complete | Real per-call usage (prompt/completion tokens) recorded and shown in audit panel |
+| Credit cap enforcement | ⚠️ Implemented, blocking not demonstrated | Reserve/settle in ledger; cap-block proof not run in eval window |
+| File upload (image/PDF) | ✅ Complete | `POST /api/upload` live: PNG/PDF attach with preview, validated and audited |
+| Vision / PDF analysis | ❌ Declared cut | Uploaded payload not yet passed to the model; analysis is the next slice |
+| Conversation sharing | ❌ Declared cut | Schema (`shares`) exists; read-only link flow not completed |
+| Auto-compaction | ❌ Declared cut | Schema (`compaction_snapshots`) exists; trigger/probe proof not run |
+| Auto-title | ⚠️ Implemented, not firing live | PR #73 merged; title generation not observed on public link |
+| Cloud deploy | ✅ Complete | Railway Hobby, single Docker container, public link live |
+| MCP / external connectors | ❌ Declared cut | Differentials deferred until mandatory core is proven (cut rule) |
 
 ## What the system does (requirement by requirement)
 
 | Requirement | How it is met |
 |---|---|
-| Multiple conversations with persisted history | PostgreSQL + SQLAlchemy async; each conversation has `conversation_id`; history survives restart |
-| Tools with internet and web scraping | `web_search` (Tavily) + `web_scrape` (Tavily Extract); source cited; timeout; fallback on failure |
-| Images and vision | `nemotron-3.5-super-vl-120b-a12b` (VLM) via NVIDIA NIM; `image_url` base64; cost recorded |
-| PDFs in chat | `pymupdf` per-page text extraction + image rendering for VLM; page/trecho citation; legible error for invalid PDF |
-| Share conversation | Read-only, revocable, audited link; visitor cannot edit or create credits |
-| Cloud deploy with public link | Single Docker container; FastAPI + static React frontend; `/api/health` with deep dependency check |
-| Database persistence (users, conversations, messages, settings, tools, states) | 14 relational tables; JSONB for variable payloads; append-only credit ledger |
-| Auto-compaction without interrupting chat | Trigger at 80% context window; preserves critical facts verbatim; `compaction_started/completed` audited |
-| Credit/token cap with accounting | Real usage per call (`prompt_tokens`/`completion_tokens`); reserve/settle; block on cap |
-| Complete audit of flows/events | Fixed event taxonomy (17 events); `correlation_id` to reconstruct flows; append-only |
-
----
+| Multiple conversations with persisted history | PostgreSQL + SQLAlchemy async; conversations list, rename, delete; history survives reload |
+| Tools with internet access | `web_search` (Tavily): the model selects search only for time-sensitive questions; every call is audited; when sources do not support an answer, the model says so instead of inventing. Deterministic tools (calculator, datetime) share the same tool contract |
+| Web scraping | `web_scrape` (Tavily Extract) merged and firing live with audit events; answers do not yet consistently cite the extracted content — declared as implemented, not fully proven |
+| Images and vision | Upload endpoint live (validated, audited, preview in UI); the payload is not yet passed to the VLM (`nemotron-3.5-super-vl-120b-a12b`) — analysis declared as next slice |
+| PDFs in chat | Same upload path live; PDF extraction/analysis not yet wired to the model — declared cut |
+| Share conversation | Declared cut: schema ready, flow not completed |
+| Cloud deploy with public link | Single Docker container; FastAPI serves API + React frontend; `/api/health` deep check (DB, Redis, LLM, tools) |
+| Database persistence | 14 relational tables; JSONB for variable payloads; append-only credit ledger and audit events |
+| Auto-compaction | Declared cut: snapshots table exists; compaction trigger not proven |
+| Credit/token cap with accounting | Real usage per call recorded in the ledger and visible per message in the audit panel (e.g. entrada 1016 · saída 33 · total 1049 · $0.0030); cap blocking implemented, not demonstrated live |
+| Complete audit of flows/events | Append-only `audit_events` with `correlation_id`; the in-app "Auditoria" panel reconstructs a conversation turn by turn (message, tool calls, tokens, cost, latency) |
 
 ## Architecture
 
@@ -114,34 +116,31 @@ See `docs/adr/` for all decisions.
 
 ## How to evaluate (eval checklist)
 
-- [ ] **Persistence:** create two conversations, restart service, recover histories without mixing
-- [ ] **Tool happy:** internet question → response with cited source + audit
-- [ ] **Tool sad:** dead URL / timeout / huge page → clear fallback + `tool_call_failed` event
-- [ ] **Indirect prompt injection:** page/PDF with hidden instruction treated as data
-- [ ] **PDF:** response cites page/trecho; invalid PDF → legible error
-- [ ] **Vision:** image analyzed with declared limit + cost recorded
-- [ ] **Sharing:** link opens read-only; revocation denies access; events registered
-- [ ] **Compaction:** long conversation compacts without interruption; answers probe questions about early facts
-- [ ] **Credits:** real usage measured; cap blocks/degrades + `credit_cap_reached` event
-- [ ] **Audit:** events reconstruct a full conversation (messages, tools, costs, compactions, shares)
-- [ ] **Stranger:** public link works in anonymous window, no secrets in repo
-- [ ] **Cost/latency:** each response records model, tokens, latency
-
-Run evals: `pytest tests/eval/` (create as implementation progresses)
-
----
+- [x] **Persistence:** two conversations created; histories recover after reload without mixing
+- [x] **Tool happy (deterministic):** "Quanto é 17 * 23 + 5?" → 396, with `tool_call_started/succeeded` in audit
+- [x] **Tool selection:** time-sensitive question triggers `web_search`; timeless question ("capital da França") answers directly with zero tool calls
+- [x] **Tool honesty:** when search results do not support an answer, the model declares it instead of inventing
+- [x] **Scraping fires:** `web_scrape` tool events recorded in audit for URL requests
+- [ ] **Scraping citation:** extracted content not yet consistently cited in answers
+- [x] **Upload:** PNG and PDF attach with preview, no error; upload validated server-side
+- [ ] **PDF / Vision analysis:** payload not yet passed to the model — declared cut
+- [ ] **Sharing / Compaction:** declared cuts (schema ready)
+- [x] **Credits accounting:** per-message tokens and cost visible in audit panel; conversation totals shown
+- [ ] **Credits cap blocking:** implemented, not demonstrated
+- [x] **Audit:** audit panel reconstructs a full conversation (messages, tools, tokens, cost)
+- [x] **Stranger:** public link works in anonymous window with seeded account; no secrets in repo
 
 ## Conscious cuts
 
 | Item | Reason |
 |---|---|
-| MCP | Defer until core is proven (CLAUDE.md cut rule 1) |
-| External connectors (Google Drive, Gmail) | Cut if deadline threatened (CLAUDE.md cut rule 3) |
-| Unit converter (Tier 2 tool) | Optional; add if time permits |
-| Paid LangSmith tracing | Free tier; disable if quota exceeded |
-| Redis/Celery | Cuttable if M2 slips — SSE can run without Celery background jobs |
-
----
+| Vision / PDF analysis | Upload endpoint live; model analysis wiring is the next vertical slice |
+| Scraping citation quality | Tool fires and audits; answers do not yet consistently cite extracted content |
+| Sharing, auto-compaction | Schema ready; flows not completed in the 2-day window |
+| Credit cap blocking proof | Accounting proven; blocking demonstration deferred |
+| MCP, external connectors (Drive/Gmail) | Differentials deferred until mandatory core is proven |
+| Self-registration | Seeded evaluator account for this delivery; registration is the next feature |
+| Cross-conversation memory | Designed (issue #69), never a requirement |
 
 ## Deploy
 
@@ -202,13 +201,9 @@ cd frontend && npm install && npm run dev  # port 5173
 
 ## Next steps
 
-1. Implement nucleus (project, DB, auth, chat streaming, initial deploy)
-2. Implement tools (web_search, web_scrape) with treated errors
-3. Implement governance (compaction, credits, audit)
-4. Implement vision/PDF/sharing
-5. Polish, record video, finalize README, deliver
+1. Pass uploaded payloads to the model → vision + PDF proofs
+2. Make scraping answers cite extracted content; dead-URL fallback proof
+3. Sharing flow + compaction trigger with probe evals
+4. Demonstrate credit cap blocking; global audit view
+5. Self-registration; MCP/connectors as differentials
 
----
-
-*Developed by Gabriel Pradyumna Alencar Costa — Tess Technical Challenge*
-*Delivery: 16/12/2026 at 12h (Brasília) | Internal target: 11h30*
