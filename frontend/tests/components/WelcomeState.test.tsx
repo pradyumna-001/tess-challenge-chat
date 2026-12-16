@@ -22,6 +22,15 @@ describe("WelcomeState", () => {
     expect(screen.getByText("Trilha — chat com agentes, memória compactada e auditoria completa.")).toBeInTheDocument();
   });
 
+  it("renders the welcome artwork as decorative image", () => {
+    const { container } = render(<WelcomeState {...defaultProps} />);
+
+    const art = container.querySelector(".empty-state__art");
+    expect(art).not.toBeNull();
+    expect(art).toHaveAttribute("src", "/welcome-hills.svg");
+    expect(art).toHaveAttribute("aria-hidden", "true");
+  });
+
   it("renders four starter chips for all enabled capabilities", () => {
     render(<WelcomeState {...defaultProps} />);
 
