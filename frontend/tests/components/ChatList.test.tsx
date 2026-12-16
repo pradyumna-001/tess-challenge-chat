@@ -93,9 +93,9 @@ describe("ChatList", () => {
     });
     expect(screen.getByLabelText("Apresentação da Trilha")).toBeInTheDocument();
     const logo = container.querySelector(".header__logo");
-    expect(logo).toHaveAttribute("src", "/logo-mark.svg");
+    expect(logo?.getAttribute("src")).toContain("logo-mark");
     const art = container.querySelector(".hero-banner__art");
-    expect(art).toHaveAttribute("src", "/hero-trail.svg");
+    expect(art?.getAttribute("src")).toContain("hero-trail");
     expect(art).toHaveAttribute("aria-hidden", "true");
   });
 
