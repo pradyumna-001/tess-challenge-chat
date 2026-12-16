@@ -10,15 +10,15 @@ Mocks the httpx client so no network is required. Proves:
 - missing API key → typed configuration error
 """
 
-from types import SimpleNamespace
+import json
 from typing import Any
 
 import httpx
 import pytest
-
-from app.tools.web_scrape import WebScrapeInput, web_scrape
-from app.core.config import settings
 from pydantic import ValidationError
+
+from app.core.config import settings
+from app.tools.web_scrape import WebScrapeInput, web_scrape
 
 
 @pytest.fixture(autouse=True)
@@ -33,11 +33,19 @@ def _dummy_tavily_key():
 
 
 class _FakeResponse:
-    def __init__(self, status_code: int, json_data: dict[str, Any]):
+    def __init__(
+        self,
+        status_code: int,
+        json_data: dict[str, Any],
+        json_error: Exception | None = None,
+    ):
         self.status_code = status_code
         self._json = json_data
+        self._json_error = json_error
 
     def json(self) -> dict[str, Any]:
+        if self._json_error is not None:
+            raise self._json_error
         return self._json
 
 
@@ -126,6 +134,32 @@ async def test_web_scrape_provider_error_typed_error():
     assert output.error is not None
     assert output.error_type == "tool_provider_error"
     assert "HTTP 502" in output.error
+
+
+@pytest.mark.parametrize(
+    "parse_error",
+    [
+        json.JSONDecodeError("Expecting value", "<html>", 0),
+        ValueError("invalid JSON"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_web_scrape_non_json_success_response_is_typed_provider_error(
+    parse_error,
+):
+    """HTTP 200 with a non-JSON body returns a typed error instead of raising."""
+    client = _FakeClient(
+        _FakeResponse(200, {}, json_error=parse_error),
+    )
+
+    output = await web_scrape("https://example.com/q", client=client)
+
+    assert output.results == []
+    assert output.source_url is None
+    assert output.title is None
+    assert output.fetched_at
+    assert output.error == "tavily extract returned non-JSON body (HTTP 200)"
+    assert output.error_type == "tool_provider_error"
 
 
 @pytest.mark.asyncio

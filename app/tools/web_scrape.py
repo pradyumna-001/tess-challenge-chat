@@ -16,6 +16,7 @@ Reads ``TAVILY_API_KEY`` from settings (never committed).
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -116,7 +117,17 @@ async def web_scrape(
                 error_type="tool_provider_error",
             )
 
-        data = response.json()
+        try:
+            data = response.json()
+        except (json.JSONDecodeError, ValueError):
+            return WebScrapeOutput(
+                results=[],
+                source_url=None,
+                title=None,
+                fetched_at=_now_iso(),
+                error=f"tavily extract returned non-JSON body (HTTP {response.status_code})",
+                error_type="tool_provider_error",
+            )
         raw_results = data.get("results", []) or []
         if not raw_results:
             return WebScrapeOutput(
