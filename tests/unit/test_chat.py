@@ -145,7 +145,41 @@ def test_send_message_200_streams_token_done(client, monkeypatch):
         and getattr(a, "status", None) == "succeeded"
         for a in added
     ), added
+    assistant_messages = [
+        a for a in added if getattr(a, "role", None) == "assistant"
+    ]
+    assert len(assistant_messages) == 1
+    assert assistant_messages[0].parts[0].content == "Bonjour le monde!"
     assert session.commit.await_count >= 1
+
+
+def test_send_message_persists_usage_in_completion_audit(client, monkeypatch):
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    session = _mock_session(conversation=conversation, messages=[])
+
+    async def _stream_with_usage(state):
+        state["tokens_used"] = 42
+        yield ("A capital ", "A capital ")
+        yield ("is Brasilia.", "A capital is Brasilia.")
+
+    monkeypatch.setattr(chat_mod, "llm_stream", _stream_with_usage)
+
+    resp = _post(client, FAKE_CONV_ID, "What is Brazil's capital?", session)
+
+    assert resp.status_code == 200, resp.text
+    assert "event: token\ndata: A capital " in resp.text
+    assert "event: token\ndata: is Brasilia." in resp.text
+    assert "event: done" in resp.text
+    assert "event: error" not in resp.text
+
+    added = [a[0][0] for a in session.add.call_args_list]
+    assistant_messages = [a for a in added if getattr(a, "role", None) == "assistant"]
+    completion_events = [a for a in added if getattr(a, "event_name", None) == "message_completed"]
+    assert len(assistant_messages) == 1
+    assert assistant_messages[0].parts[0].content == "A capital is Brasilia."
+    assert len(completion_events) == 1
+    assert completion_events[0].tokens_used == 42
+    assert completion_events[0].status == "succeeded"
 
 
 def test_send_message_403_ownership(client):

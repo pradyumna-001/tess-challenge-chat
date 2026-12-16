@@ -29,18 +29,26 @@ _MODEL = settings.NVIDIA_MODEL
 async def _stream_completion(
     messages: list[dict[str, Any]],
     client: AsyncOpenAI,
-) -> AsyncGenerator[str, None]:
-    """Yield text deltas from NVIDIA NIM as they arrive (``stream=True``)."""
+) -> AsyncGenerator[Tuple[str | None, int | None], None]:
+    """Yield text deltas and final token usage from NVIDIA NIM."""
     completion = await client.chat.completions.create(
         model=_MODEL,
         messages=messages,
         stream=True,
+        stream_options={"include_usage": True},
         temperature=0.7,
     )
     async for chunk in completion:
+        usage = chunk.usage
+        total_tokens = usage.total_tokens if usage is not None else None
+        if not chunk.choices:
+            if total_tokens is not None:
+                yield None, total_tokens
+            continue
+
         delta = chunk.choices[0].delta.content or ""
-        if delta:
-            yield delta
+        if delta or total_tokens is not None:
+            yield delta or None, total_tokens
 
 
 async def llm_stream(
@@ -65,7 +73,11 @@ async def llm_stream(
         messages.append({"role": "user", "content": state["user_message"]})
 
     accumulated = ""
-    async for delta in _stream_completion(messages, openai_client):
+    async for delta, tokens_used in _stream_completion(messages, openai_client):
+        if tokens_used is not None:
+            state["tokens_used"] = tokens_used
+        if delta is None:
+            continue
         accumulated += delta
         yield delta, accumulated
 
@@ -86,7 +98,7 @@ async def llm_reason(state: AgentState) -> AgentState:
             **state,
             "response": accumulated,
             "model": _MODEL,
-            "tokens_used": None,
+            "tokens_used": state.get("tokens_used"),
             "latency_ms": int((time.perf_counter() - start) * 1000),
             "next": "respond",
             "error": None,
