@@ -16,7 +16,6 @@ Reads ``TAVILY_API_KEY`` from settings (never committed).
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 import httpx
@@ -77,7 +76,6 @@ async def web_search(
     ``client`` allows dependency injection in tests (defaults to a module-level
     httpx client with the 15s hard timeout).
     """
-    start = time.perf_counter()
     http = client or httpx.AsyncClient(timeout=_TIMEOUT_SECONDS)
     owns_client = client is None
     try:
@@ -101,7 +99,7 @@ async def web_search(
 
         try:
             response = await http.post(_TAVILY_SEARCH_URL, json=payload)
-        except httpx.TimeoutException as exc:
+        except httpx.TimeoutException:
             return WebSearchOutput(
                 results=[],
                 source_url=None,
