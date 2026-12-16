@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ChatView from "../../src/pages/ChatView";
 import {
   fetchHistory,
+  HistoryFetchError,
   streamChat,
   deleteConversation,
   type SSEEvent,
@@ -55,6 +56,37 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllMocks();
   vi.restoreAllMocks();
+});
+
+describe("ChatView history states", () => {
+  it("shows a designed not-found state with a way back on 404", async () => {
+    vi.mocked(fetchHistory).mockImplementation(async function* () {
+      throw new HistoryFetchError(404);
+    });
+    renderChatView();
+    expect(
+      await screen.findByText("Esta conversa não foi encontrada")
+    ).toBeInTheDocument();
+    expect(screen.getByText("Voltar para suas conversas")).toBeInTheDocument();
+    expect(screen.queryByText(/Failed to fetch history/)).not.toBeInTheDocument();
+  });
+
+  it("shows a legible retry state on transient failure and retries on click", async () => {
+    vi.mocked(fetchHistory)
+      .mockImplementationOnce(async function* () {
+        throw new HistoryFetchError(502);
+      })
+      .mockImplementation(emptyHistory);
+    renderChatView();
+    expect(
+      await screen.findByText("Algo interrompeu o carregamento")
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/502/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByText("Tentar novamente"));
+    await waitFor(() => {
+      expect(screen.queryByText("Algo interrompeu o carregamento")).not.toBeInTheDocument();
+    });
+  });
 });
 
 describe("ChatView", () => {

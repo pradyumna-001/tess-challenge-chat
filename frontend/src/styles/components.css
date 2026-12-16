@@ -602,6 +602,21 @@
   max-width: 500px;
 }
 
+.empty-state__text {
+  font-size: var(--text-lg);
+  line-height: var(--leading-relaxed);
+  color: var(--color-muted);
+  margin: 0;
+  max-width: 500px;
+}
+
+.empty-state__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
 .empty-state__chips {
   display: flex;
   flex-wrap: wrap;
