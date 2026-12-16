@@ -9,6 +9,7 @@ import {
   HistoryFetchError,
   streamChat,
   deleteConversation,
+  fetchAudit,
   type SSEEvent,
 } from "../../src/api/client";
 
@@ -19,6 +20,7 @@ vi.mock("../../src/api/client", async (importOriginal) => {
     fetchHistory: vi.fn(),
     streamChat: vi.fn(),
     deleteConversation: vi.fn(),
+    fetchAudit: vi.fn(),
   };
 });
 
@@ -50,6 +52,7 @@ beforeEach(() => {
   vi.mocked(fetchHistory).mockReset().mockImplementation(emptyHistory);
   vi.mocked(streamChat).mockReset();
   vi.mocked(deleteConversation).mockReset();
+  vi.mocked(fetchAudit).mockReset();
   vi.spyOn(window, "alert").mockImplementation(() => {});
 });
 
@@ -306,5 +309,54 @@ describe("ChatView", () => {
         expect(screen.getByText(/Failed to delete/i)).toBeInTheDocument();
       });
     });
+  });
+});
+
+describe("ChatView audit panel", () => {
+  it("opens the audit panel and lists events with totals", async () => {
+    vi.mocked(fetchAudit).mockResolvedValue([
+      {
+        id: "e1",
+        event_name: "message_sent",
+        status: "succeeded",
+        tool_name: null,
+        model: null,
+        tokens_used: null,
+        cost_cents: null,
+        latency_ms: null,
+        error_message: null,
+        correlation_id: "corr-1",
+        created_at: "2026-12-16T13:00:00Z",
+      },
+      {
+        id: "e2",
+        event_name: "message_completed",
+        status: "succeeded",
+        tool_name: null,
+        model: "nvidia/nemotron",
+        tokens_used: 42,
+        cost_cents: 3,
+        latency_ms: 900,
+        error_message: null,
+        correlation_id: "corr-1",
+        created_at: "2026-12-16T13:00:01Z",
+      },
+    ]);
+    const user = userEvent.setup();
+    renderChatView();
+    await user.click(await screen.findByRole("button", { name: /ver auditoria/i }));
+    expect(await screen.findByText("message_completed")).toBeInTheDocument();
+    expect(screen.getByText(/Total: 42 tokens/)).toBeInTheDocument();
+  });
+
+  it("shows a legible error with retry when the audit fetch fails", async () => {
+    vi.mocked(fetchAudit).mockRejectedValue(new Error("boom"));
+    const user = userEvent.setup();
+    renderChatView();
+    await user.click(await screen.findByRole("button", { name: /ver auditoria/i }));
+    expect(
+      await screen.findByText("Não foi possível carregar a auditoria.")
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /tentar novamente/i })).toBeInTheDocument();
   });
 });
