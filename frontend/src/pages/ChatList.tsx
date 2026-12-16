@@ -1,11 +1,12 @@
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiClient, createConversation, Conversation } from "../api/client";
+import { useState } from "react";
+import { apiClient, createConversation, deleteConversation, Conversation } from "../api/client";
 import LogoutButton from "../components/LogoutButton";
 
 /**
  * ChatList — lists the current user's conversations and lets them create
- * a new one or open an existing one.
+ * a new one, open an existing one, or delete a conversation.
  *
  * Routes: /conversations
  */
@@ -13,6 +14,7 @@ import LogoutButton from "../components/LogoutButton";
 export default function ChatList() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   const { data: conversations = [], isLoading, error } = useQuery<Conversation[], Error>({
     queryKey: ["conversations"],
@@ -33,8 +35,33 @@ export default function ChatList() {
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: deleteConversation,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      setDeleteConfirmId(null);
+    },
+    onError: (err) => {
+      setDeleteConfirmId(null);
+      alert(`Erro ao excluir: ${err.message}`);
+    },
+  });
+
   const handleCreate = () => {
     createMutation.mutate();
+  };
+
+  const handleDeleteClick = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setDeleteConfirmId(id);
+  };
+
+  const handleConfirmDelete = (id: string) => {
+    deleteMutation.mutate(id);
+  };
+
+  const handleCancelDelete = () => {
+    setDeleteConfirmId(null);
   };
 
   if (isLoading) {
@@ -125,12 +152,51 @@ export default function ChatList() {
                 </time>
               </div>
             </div>
-            <svg className="conversation-item__chevron" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M9 18l6-6-6-6"/>
-            </svg>
+            <div className="conversation-item__actions">
+              <button
+                onClick={(e) => handleDeleteClick(conv.id, e)}
+                aria-label={`Excluir ${conv.title || "conversa sem título"}`}
+                className="btn btn--ghost btn--icon"
+                disabled={deleteMutation.isPending}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                  <line x1="10" y1="11" x2="10" y2="17"></line>
+                  <line x1="14" y1="11" x2="14" y2="17"></line>
+                </svg>
+              </button>
+            </div>
           </li>
         ))}
       </ul>
+
+      {deleteConfirmId && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="delete-confirm-title">
+          <div className="modal modal--confirm">
+            <h2 id="delete-confirm-title" className="modal__title">Excluir conversa?</h2>
+            <p className="modal__text">
+              O histórico será apagado e links compartilhados deixarão de funcionar.
+            </p>
+            <div className="modal__actions">
+              <button
+                onClick={handleCancelDelete}
+                className="btn btn--ghost"
+                disabled={deleteMutation.isPending}
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={() => handleConfirmDelete(deleteConfirmId)}
+                className="btn btn--danger"
+                disabled={deleteMutation.isPending}
+              >
+                {deleteMutation.isPending ? "Excluindo…" : "Excluir"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

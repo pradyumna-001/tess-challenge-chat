@@ -3,6 +3,8 @@
 ``GET /conversations`` — list the current user's conversations,
 most recent first. Mounted under ``/api`` in ``app/main.py``.
 
+``DELETE /conversations/{id}`` — hard-delete a conversation owned by the current user.
+
 Requires authentication (JWT bearer, ``get_current_manager``).
 A user only ever sees their own conversations.
 """
@@ -12,13 +14,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_manager
-from app.db.models import AuditEvent, Conversation
+from app.db.models import AuditEvent, Conversation, Message, Share
 from app.db.session import get_db
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
@@ -101,3 +103,78 @@ async def list_conversations(
         )
         for conv in conversations
     ]
+
+
+@router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_conversation(
+    conversation_id: str,
+    request: Request,
+    current_user = Depends(get_current_manager),
+    db: AsyncSession = Depends(get_db),
+):
+    """Hard-delete a conversation owned by the current user.
+
+    Returns ``204`` on success. Returns ``404`` if the conversation does not exist
+    or belongs to another user (never ``403`` with details, to avoid user enumeration).
+
+    Deletes the conversation, all its messages, parts, documents, tool calls,
+    compaction snapshots, and revokes any share links. Emits a ``conversation_deleted``
+    audit event with actor, conversation_id, message_count, share_links_revoked,
+    correlation_id. Credit ledger entries are RETAINED (financial/audit records
+    outlive the conversation; the audit event references them).
+    """
+    correlation_id = getattr(request.state, "correlation_id", None)
+    user_id = str(current_user.id)
+
+    # Find the conversation owned by the current user
+    result = await db.execute(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user_id,
+        )
+    )
+    conv = result.scalar_one_or_none()
+
+    if conv is None:
+        # 404 for non-existent or other user's conversation (never 403 with details)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="conversation not found",
+        )
+
+    # Count messages and share links in a single query for audit
+    from sqlalchemy import tuple_
+    counts_result = await db.execute(
+        select(
+            func.count(Message.id).label("message_count"),
+            func.count(Share.id).label("share_links_revoked"),
+        ).where(
+            tuple_(Message.conversation_id, Share.conversation_id) == (conversation_id, conversation_id)
+        )
+    )
+    counts = counts_result.one()
+    message_count = counts.message_count
+    share_links_revoked = counts.share_links_revoked
+
+    # Hard delete the conversation (cascades to messages, parts, documents,
+    # tool_calls, compaction_snapshots, shares via ondelete="CASCADE")
+    await db.delete(conv)
+
+    # Audit event
+    db.add(
+        AuditEvent(
+            event_name="conversation_deleted",
+            user_id=user_id,
+            conversation_id=conversation_id,
+            correlation_id=correlation_id or "",
+            status="succeeded",
+            event_metadata={
+                "message_count": message_count,
+                "share_links_revoked": share_links_revoked,
+            },
+        )
+    )
+
+    await db.commit()
+
+    return None

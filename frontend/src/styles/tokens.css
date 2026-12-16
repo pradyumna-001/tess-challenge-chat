@@ -30,8 +30,13 @@
   --color-success: #1F6F54;
   --color-warning: #C98A2D;
   --color-error: #8B2E2E;         /* calm red-brown */
+  --color-error-hover: #6D2323;
   --color-error-bg: #FDF2F2;
   --color-error-border: #E8C0C0;
+  --color-error-focus-ring: rgba(139, 46, 46, 0.4);
+
+  /* Modal */
+  --color-modal-backdrop: rgba(28, 35, 33, 0.4);
 
   /* Focus */
   --color-focus: #1F6F54;
@@ -82,8 +87,13 @@
     --color-success: #3FA37E;
     --color-warning: #D9A44A;
     --color-error: #C45A5A;         /* calm red-brown light */
+    --color-error-hover: #D47A7A;
     --color-error-bg: #2E1A1A;
     --color-error-border: #5A3333;
+    --color-error-focus-ring: rgba(196, 90, 90, 0.4);
+
+    /* Modal */
+    --color-modal-backdrop: rgba(237, 235, 230, 0.4);
 
     /* Focus */
     --color-focus: #3FA37E;
