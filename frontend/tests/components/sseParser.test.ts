@@ -75,3 +75,28 @@ describe("parseSSEStream deltas starting with newlines", () => {
     });
   });
 });
+
+describe("parseSSEStream blank line at a chunk boundary", () => {
+  it("does not flush early when a chunk ends right after a delta-internal blank line", async () => {
+    const events = await collect([
+      "event: token\ndata: return a + b\n\n",
+      "# Exemplos de uso\nresultado = soma(5, 3)\n\n",
+      "event: done\ndata: {\"latency_ms\": 5}\n\n",
+    ]);
+    expect(events[0]).toEqual({
+      type: "token",
+      data: "return a + b\n\n# Exemplos de uso\nresultado = soma(5, 3)",
+    });
+    expect(events[1].type).toBe("done");
+  });
+
+  it("still flushes at a real boundary split across chunks", async () => {
+    const events = await collect([
+      "event: token\ndata: olá\n\n",
+      "event: token\ndata: mundo\n\n",
+      "event: done\ndata: {\"latency_ms\": 5}\n\n",
+    ]);
+    expect(events.map((e) => e.type)).toEqual(["token", "token", "done"]);
+    expect(events[0]).toEqual({ type: "token", data: "olá" });
+  });
+});
