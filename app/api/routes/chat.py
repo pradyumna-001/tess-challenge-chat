@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from typing import Any, AsyncGenerator
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -30,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_manager
+from app.core.config import settings
 from app.db.models import (
     AuditEvent,
     Conversation,
@@ -41,6 +43,7 @@ from app.db.session import get_db
 from app.graph.checkpointer import build_state
 from app.graph.nodes import TOOLS, llm_stream, tool_execute
 from app.graph.state import AgentState
+from app.services import credits
 from app.services.title import provisional_title, schedule_title_after_first_reply
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -222,6 +225,11 @@ async def send_message(
 ):
     """Send a message and receive a real-time streaming SSE response."""
     correlation_id = getattr(request.state, "correlation_id", None)
+    # Server-generated per-turn key for credit reserve/settle idempotency
+    # (ADR 013). The correlation ID is client-suppliable via header, so it
+    # must never double as the idempotency key: replaying it would reuse
+    # a prior turn's settlement and make the new turn free.
+    turn_key = uuid.uuid4().hex
     user_id = str(current_user.id)
     is_new = conversation_id == "new"
 
@@ -263,6 +271,41 @@ async def send_message(
         start = time.perf_counter()
         full_response = ""
         error: str | None = None
+        total_tokens = 0
+
+        # Credit cap gate (ADR 013): reserve before any provider call.
+        # A refused reserve blocks the turn with a legible SSE error and
+        # a credit_cap_reached audit event; the user message stays saved.
+        reserve = await credits.reserve_for_turn(
+            db,
+            user_id=user_id,
+            conversation_id=conv_id,
+            correlation_id=correlation_id or turn_key,
+            turn_key=turn_key,
+        )
+        if not reserve.ok:
+            await _audit(
+                db,
+                "message_completed",
+                conv_id,
+                user_id,
+                correlation_id,
+                status_value="failed",
+                error_message="credit_cap_reached",
+            )
+            await db.commit()
+            yield _sse(
+                "error",
+                {
+                    "message": (
+                        "Limite de créditos atingido para esta conta. "
+                        "Sua mensagem foi registrada, mas a geração foi "
+                        "bloqueada antes de chamar o modelo."
+                    )
+                },
+            )
+            return
+
         try:
             # First LLM pass: stream tokens and collect any tool_calls the
             # LLM requests (M3 tool loop).
@@ -272,6 +315,8 @@ async def send_message(
                 tool_calls = calls or []
                 yield _sse("token", delta)
                 await asyncio.sleep(0)
+            total_tokens += state.get("tokens_used") or 0
+            state["tokens_used"] = None
 
             # If the LLM requested tools, execute them and feed results back
             # for a final answer pass (single tool round-trip in M3).
@@ -359,6 +404,7 @@ async def send_message(
                     full_response = accumulated
                     yield _sse("token", delta)
                     await asyncio.sleep(0)
+                total_tokens += state.get("tokens_used") or 0
         except Exception as exc:  # surface as SSE error
             error = f"stream failed: {exc}"
 
@@ -381,6 +427,41 @@ async def send_message(
                     assistant_message=full_response,
                     correlation_id=correlation_id or "",
                 )
+        state["tokens_used"] = total_tokens or None
+
+        # Settle the reserve against real provider usage (ADR 013).
+        # Idempotent per turn; a settle failure is audited, never hidden,
+        # and does not lose the persisted reply above.
+        try:
+            await credits.settle_turn(
+                db,
+                user_id=user_id,
+                conversation_id=conv_id,
+                correlation_id=correlation_id or turn_key,
+                turn_key=turn_key,
+                tokens_used=total_tokens or None,
+                model=settings.NVIDIA_MODEL,
+                tool_names=[
+                    tr.get("tool_name")
+                    for tr in (state.get("tool_results") or [])
+                    if tr.get("tool_name")
+                ],
+                stream_error=bool(error),
+            )
+        except Exception as exc:  # noqa: BLE001 - audited below
+            await db.rollback()
+            await _audit(
+                db,
+                "credit_settled",
+                conv_id,
+                user_id,
+                correlation_id,
+                status_value="failed",
+                error_message=f"settle failed: {exc}",
+                tokens_used=total_tokens or None,
+            )
+            await db.commit()
+
         await _audit(
             db,
             "message_completed",
@@ -389,7 +470,7 @@ async def send_message(
             correlation_id,
             status_value="failed" if error else "succeeded",
             error_message=error,
-            tokens_used=state.get("tokens_used"),
+            tokens_used=total_tokens or None,
         )
         await db.commit()
 
