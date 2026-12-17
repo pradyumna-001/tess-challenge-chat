@@ -328,3 +328,60 @@ def test_delete_conversation_401_without_token(client):
     """No bearer token → 401."""
     resp = client.delete("/api/conversations/conv-123")
     assert resp.status_code == 401, resp.text
+
+
+def test_get_audit_includes_event_metadata():
+    """Audit trail exposes event_metadata so title failures show why (#99)."""
+    user = MagicMock()
+    user.id = "user-1"
+    conv = _make_conversation("conv-1", "user-1", "Capital da França", datetime.now())
+
+    event = MagicMock()
+    event.id = "evt-1"
+    event.event_name = "conversation_titled"
+    event.status = "failed"
+    event.tool_name = None
+    event.model = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    event.tokens_used = None
+    event.cost_cents = None
+    event.latency_ms = None
+    event.error_message = "title_empty_response"
+    event.event_metadata = {
+        "source": "provisional",
+        "reason": "title_empty_response",
+        "finish_reason": "length",
+        "attempts": [
+            {
+                "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+                "reason": "title_empty_response",
+                "finish_reason": "length",
+                "content_chars": 0,
+                "reasoning_chars": 412,
+            }
+        ],
+    }
+    event.correlation_id = "corr-1"
+    event.created_at = datetime.now()
+
+    session = AsyncMock()
+    conv_result = MagicMock()
+    conv_result.scalar_one_or_none.return_value = conv
+    events_result = MagicMock()
+    events_result.scalars.return_value.all.return_value = [event]
+    session.execute = AsyncMock(side_effect=[conv_result, events_result])
+    session.close = AsyncMock()
+
+    app.dependency_overrides[get_db] = _override_get_db(session)
+    app.dependency_overrides[get_current_manager] = _override_current_user(user)
+    try:
+        with TestClient(app) as client:
+            resp = client.get("/api/conversations/conv-1/audit")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body) == 1
+    assert body[0]["error_message"] == "title_empty_response"
+    assert body[0]["event_metadata"]["finish_reason"] == "length"
+    assert body[0]["event_metadata"]["attempts"][0]["reasoning_chars"] == 412
