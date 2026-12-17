@@ -196,3 +196,44 @@ async def test_web_scrape_input_schema_validation():
 
     valid = WebScrapeInput(url="https://example.com/page")
     assert str(valid.url) == "https://example.com/page"
+
+
+@pytest.mark.asyncio
+async def test_web_scrape_empty_content_result_is_no_results_error():
+    """Dead URL shape: result row with empty content → typed tool_no_results.
+
+    Tavily Extract can return a result entry whose content is empty for
+    unreachable pages. That must surface as a failure (tool_call_failed
+    upstream), never as a successful empty scrape (issue #43).
+    """
+    client = _make_client(
+        {"results": [{"title": "", "url": "https://dead.example/x", "content": ""}]}
+    )
+    output = await web_scrape("https://dead.example/x", client=client)
+
+    assert output.results == []
+    assert output.error_type == "tool_no_results"
+    assert output.error is not None
+
+
+@pytest.mark.asyncio
+async def test_web_scrape_skips_empty_rows_keeps_real_content():
+    """Mixed payload: empty rows are dropped, real content still succeeds."""
+    client = _make_client(
+        {
+            "results": [
+                {"title": "", "url": "https://dead.example/x", "content": "  "},
+                {
+                    "title": "Real page",
+                    "url": "https://example.com/real",
+                    "content": "Extracted text.",
+                },
+            ]
+        }
+    )
+    output = await web_scrape("https://example.com/real", client=client)
+
+    assert output.error is None
+    assert len(output.results) == 1
+    assert output.results[0].title == "Real page"
+    assert output.source_url == "https://example.com/real"
