@@ -328,3 +328,66 @@ async def test_record_title_credit_creates_account_if_missing():
     types_added = [type(a).__name__ for a in added]
     assert "CreditLedgerEntry" in types_added
     assert "AuditEvent" in types_added  # credit_settled
+
+# ---------------------------------------------------------------------------
+# Scheduling + generated-title guard (issue #99)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_schedule_title_after_first_reply_runs_flow():
+    """schedule_title_after_first_reply creates a task that runs the flow
+    and holds a strong reference until completion (issue #99)."""
+    from app.services import title as title_mod
+
+    calls = []
+
+    async def _fake_apply(**kwargs):
+        calls.append(kwargs)
+
+    with patch.object(title_mod, "apply_title_after_first_reply", _fake_apply):
+        task = title_mod.schedule_title_after_first_reply(
+            conversation_id="conv-9",
+            user_id="user-1",
+            user_message="Oi",
+            assistant_message="Olá!",
+            correlation_id="corr-9",
+        )
+        assert task in title_mod._pending_title_tasks
+        await task
+    assert calls and calls[0]["conversation_id"] == "conv-9"
+    assert task not in title_mod._pending_title_tasks
+
+
+@pytest.mark.asyncio
+async def test_apply_title_skips_already_generated():
+    """A generated title is final: the flow must not regenerate it."""
+    conv = MagicMock()
+    conv.id = "conv-10"
+    conv.user_id = "user-1"
+    conv.title = "Título já gerado"
+    conv.title_source = "generated"
+    conv.title_model = "some-model"
+
+    session = AsyncMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = conv
+    session.execute = AsyncMock(return_value=result)
+    session.commit = AsyncMock()
+    session.add = MagicMock()
+    session.rollback = AsyncMock()
+    session.flush = AsyncMock()
+
+    with patch(
+        "app.services.title.generate_llm_title", new=AsyncMock()
+    ) as gen:
+        await apply_title_after_first_reply(
+            conversation_id="conv-10",
+            user_id="user-1",
+            user_message="Oi",
+            assistant_message="Olá!",
+            correlation_id="corr-10",
+            db=session,
+        )
+    gen.assert_not_called()
+    assert conv.title == "Título já gerado"
+    session.add.assert_not_called()
