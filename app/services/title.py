@@ -15,12 +15,24 @@ Per the issue:
 - Failure: if generation fails or times out, the provisional title
   stands; no conversation with messages stays "sem título".
 
+Generation robustness (issue #99 follow-up): the title model is a
+reasoning model whose raw output is not always a bare 3-6 word title
+(it may wrap the title in markdown/quotes, add a "Título:" prefix,
+emit a <think> block, or run long). Raw output is therefore cleaned
+and truncated to the word limit instead of being rejected, and every
+failure carries a specific reason (call failed vs timeout vs empty
+response vs invalid output) into the audit event so the next failure
+is diagnosable from the audit panel alone. If the title model call
+fails, generation retries once on the primary model, which is proven
+in production by the chat path.
+
 Audit events:
 - conversation_titled: conversation_id, source, model, tokens, correlation_id
 - conversation_renamed: conversation_id, actor_user_id, correlation_id
 
 Sources:
 - Issue #67 (M5-15): auto-title conversations from the first message
+- Issue #99: scheduling fix (PR #106) + generation robustness follow-up
 - AI Engineering cap. 9: cost/latency as quality criteria
 - DDIA cap. 7: credit ledger transactional invariants
 """
@@ -28,6 +40,9 @@ Sources:
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
+from dataclasses import dataclass
 from typing import Optional
 
 from openai import AsyncOpenAI
@@ -43,10 +58,61 @@ from app.db.models import (
 )
 from app.db.session import get_db
 
+logger = logging.getLogger(__name__)
+
 _TITLE_MODEL = settings.NVIDIA_TITLE_MODEL
-_TITLE_MAX_TOKENS = 40  # hard cap on title generation tokens
+_PRIMARY_MODEL = settings.NVIDIA_MODEL
+# Reasoning models may spend output tokens thinking before emitting the
+# title; the previous 40-token cap could starve the final answer and
+# surface as an empty/invalid title (issue #99 follow-up). 160 tokens
+# still bounds cost while leaving room for a short think block + title.
+_TITLE_MAX_TOKENS = 160
+_TITLE_MAX_WORDS = 6
 _TITLE_TEMPERATURE = 0.3
 _TITLE_TIMEOUT_SECONDS = 15.0
+
+# Specific generation outcomes recorded in the audit event. "generated"
+# is the only success reason; the rest keep the provisional title.
+TITLE_REASON_GENERATED = "generated"
+TITLE_REASON_CALL_FAILED = "title_call_failed"
+TITLE_REASON_CALL_TIMEOUT = "title_call_timeout"
+TITLE_REASON_EMPTY_RESPONSE = "title_empty_response"
+TITLE_REASON_INVALID_OUTPUT = "title_invalid_output"
+
+# Words a truncated title must not end on (dangling connector).
+_TRAILING_STOPWORDS = {
+    "a", "ao", "aos", "as", "com", "da", "das", "de", "do", "dos", "e",
+    "em", "na", "nas", "no", "nos", "o", "os", "para", "por", "um", "uma",
+    "and", "of", "the", "to",
+}
+
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_THINK_UNCLOSED_RE = re.compile(r"<think>.*$", re.DOTALL | re.IGNORECASE)
+_FENCE_LINE_RE = re.compile(r"^\s*```.*$", re.MULTILINE)
+_TITLE_PREFIX_RE = re.compile(r"^(t[íi]tulo|title)\s*[:\-–—]\s*", re.IGNORECASE)
+_LEADING_MARKER_RE = re.compile(r"^\s*(#{1,6}\s+|[-*•]\s+|\d+[.)]\s+)")
+_WHITESPACE_RE = re.compile(r"\s+")
+_QUOTE_CHARS = "\"'“”‘’«»"
+
+
+@dataclass(frozen=True)
+class TitleOutcome:
+    """Result of one title-generation attempt chain.
+
+    ``title`` is the cleaned, ready-to-persist title on success and
+    ``None`` on failure. ``reason`` is TITLE_REASON_GENERATED on
+    success, otherwise the specific failure reason recorded in the
+    audit event. Diagnostics (raw word count, error type, finish
+    reason) make the next failure diagnosable without server logs.
+    """
+
+    title: str | None
+    reason: str
+    model: str | None = None
+    raw_word_count: int | None = None
+    truncated: bool = False
+    error_type: str | None = None
+    finish_reason: str | None = None
 
 
 def provisional_title(user_message: str, max_chars: int = 40) -> str:
@@ -68,10 +134,73 @@ def provisional_title(user_message: str, max_chars: int = 40) -> str:
     return text[:last_space]
 
 
+def clean_generated_title(raw: str | None) -> tuple[str | None, int, bool]:
+    """Clean raw model output into a persistable title.
+
+    Returns ``(title, raw_word_count, truncated)`` where ``title`` is
+    ``None`` when nothing usable remains. Realistic model output is
+    normalized instead of rejected: <think> blocks and code fences are
+    removed, only the first non-empty line is kept, markdown emphasis
+    and surrounding quotes are stripped, a leading "Título:" prefix is
+    dropped, and titles longer than the word limit are truncated (never
+    ending on a dangling connector). ``raw_word_count`` counts words
+    after that cleanup but before truncation, for audit diagnostics.
+    """
+    if not raw:
+        return None, 0, False
+    text = _THINK_BLOCK_RE.sub("", raw)
+    text = _THINK_UNCLOSED_RE.sub("", text)
+    text = _FENCE_LINE_RE.sub("", text)
+
+    line = ""
+    for candidate in text.splitlines():
+        if candidate.strip():
+            line = candidate.strip()
+            break
+    if not line:
+        return None, 0, False
+
+    # Normalize repeatedly until stable so wrapper orderings such as
+    # 'Título: "Capital da França."' (prefix, then quotes, then the
+    # full stop) all come off: markdown emphasis/code wrappers,
+    # surrounding quotes, a leading "Título:" prefix, list/heading
+    # markers, and a single trailing full stop (a title is not a
+    # sentence).
+    previous = None
+    while previous != line:
+        previous = line
+        line = line.strip()
+        for marker in ("**", "__", "*", "_", "`"):
+            if line.startswith(marker) and line.endswith(marker) and len(line) > 2 * len(marker):
+                line = line[len(marker):-len(marker)]
+        line = line.strip(_QUOTE_CHARS).strip()
+        line = _TITLE_PREFIX_RE.sub("", line)
+        line = _LEADING_MARKER_RE.sub("", line)
+        line = _WHITESPACE_RE.sub(" ", line).strip()
+        if line.endswith(".") and not line.endswith("..."):
+            line = line[:-1].strip()
+
+    words = [w for w in line.split() if w]
+    raw_word_count = len(words)
+    if not words or not any(ch.isalnum() for ch in line):
+        return None, raw_word_count, False
+
+    truncated = False
+    if len(words) > _TITLE_MAX_WORDS:
+        truncated = True
+        words = words[:_TITLE_MAX_WORDS]
+        while len(words) > 2 and words[-1].strip(".,;:!?").lower() in _TRAILING_STOPWORDS:
+            words.pop()
+        words[-1] = words[-1].rstrip(".,;:!?")
+
+    return " ".join(words), raw_word_count, truncated
+
+
 _SYSTEM_PROMPT = (
     "Gere um título curto (3 a 6 palavras) para esta conversa, "
     "no mesmo idioma da troca de mensagens abaixo. "
-    "Responda apenas com o título, sem aspas, sem explicação."
+    "Responda apenas com o título, sem aspas, sem markdown, "
+    "sem ponto final e sem explicação."
 )
 
 _USER_PROMPT_TEMPLATE = (
@@ -82,26 +211,17 @@ _USER_PROMPT_TEMPLATE = (
 )
 
 
-async def generate_llm_title(
+async def _call_title_model(
+    model: str,
     user_message: str,
     assistant_message: str,
-    client: AsyncOpenAI | None = None,
-) -> str | None:
-    """Generate a 3-6 word title from the first exchange using NIM.
-
-    Returns ``None`` on any failure (timeout, error, empty result) so
-    the caller can fall back to the provisional title.
-
-    Never raises — failures are swallowed and surfaced as ``None``.
-    """
-    openai_client = client or AsyncOpenAI(
-        api_key=settings.NVIDIA_API_KEY,
-        base_url=settings.NVIDIA_BASE_URL,
-    )
+    client: AsyncOpenAI,
+) -> TitleOutcome:
+    """One title-generation attempt on one model. Never raises."""
     try:
         completion = await asyncio.wait_for(
-            openai_client.chat.completions.create(
-                model=_TITLE_MODEL,
+            client.chat.completions.create(
+                model=model,
                 messages=[
                     {"role": "system", "content": _SYSTEM_PROMPT},
                     {
@@ -118,12 +238,114 @@ async def generate_llm_title(
             ),
             timeout=_TITLE_TIMEOUT_SECONDS,
         )
-        content = (completion.choices[0].message.content or "").strip()
-        # Remove surrounding quotes if present
-        content = content.strip('"').strip("'").strip()
-        return content or None
-    except Exception:
-        return None
+    except (TimeoutError, asyncio.TimeoutError):
+        logger.warning("title_generation_timeout model=%s", model)
+        return TitleOutcome(
+            title=None,
+            reason=TITLE_REASON_CALL_TIMEOUT,
+            model=model,
+            error_type="TimeoutError",
+        )
+    except Exception as exc:  # noqa: BLE001 — classified, never raised
+        logger.warning(
+            "title_generation_call_failed model=%s error_type=%s error=%s",
+            model,
+            type(exc).__name__,
+            str(exc)[:200],
+        )
+        return TitleOutcome(
+            title=None,
+            reason=TITLE_REASON_CALL_FAILED,
+            model=model,
+            error_type=type(exc).__name__,
+        )
+
+    choices = getattr(completion, "choices", None) or []
+    choice = choices[0] if choices else None
+    finish_reason = getattr(choice, "finish_reason", None) if choice else None
+    message = getattr(choice, "message", None) if choice else None
+    content = getattr(message, "content", None) if message else None
+
+    title, raw_word_count, truncated = clean_generated_title(content)
+    if title:
+        return TitleOutcome(
+            title=title,
+            reason=TITLE_REASON_GENERATED,
+            model=model,
+            raw_word_count=raw_word_count,
+            truncated=truncated,
+            finish_reason=finish_reason,
+        )
+    # Nothing usable: distinguish an empty final answer (e.g. the
+    # reasoning budget ran out, finish_reason="length") from output
+    # that arrived but is not a title (punctuation/markup only).
+    reason = (
+        TITLE_REASON_EMPTY_RESPONSE
+        if raw_word_count == 0
+        else TITLE_REASON_INVALID_OUTPUT
+    )
+    logger.warning(
+        "title_generation_unusable model=%s reason=%s finish_reason=%s "
+        "raw_word_count=%s content_chars=%s",
+        model,
+        reason,
+        finish_reason,
+        raw_word_count,
+        len(content or ""),
+    )
+    return TitleOutcome(
+        title=None,
+        reason=reason,
+        model=model,
+        raw_word_count=raw_word_count,
+        finish_reason=finish_reason,
+    )
+
+
+async def generate_title_outcome(
+    user_message: str,
+    assistant_message: str,
+    client: AsyncOpenAI | None = None,
+) -> TitleOutcome:
+    """Generate a title, retrying once on the primary model on failure.
+
+    The title model is tried first (cheap, per ADR 043). Any failure —
+    call error, timeout, empty or invalid output — retries once on the
+    primary model, which the chat path proves in production, so a
+    title-model-specific failure cannot silently disable titling.
+    Never raises; the returned outcome carries the specific reason.
+    """
+    openai_client = client or AsyncOpenAI(
+        api_key=settings.NVIDIA_API_KEY,
+        base_url=settings.NVIDIA_BASE_URL,
+    )
+    models = [_TITLE_MODEL]
+    if _PRIMARY_MODEL and _PRIMARY_MODEL != _TITLE_MODEL:
+        models.append(_PRIMARY_MODEL)
+
+    outcome = TitleOutcome(title=None, reason=TITLE_REASON_CALL_FAILED)
+    for model in models:
+        outcome = await _call_title_model(
+            model, user_message, assistant_message, openai_client
+        )
+        if outcome.title:
+            return outcome
+    return outcome
+
+
+async def generate_llm_title(
+    user_message: str,
+    assistant_message: str,
+    client: AsyncOpenAI | None = None,
+) -> str | None:
+    """Generate a short title from the first exchange using NIM.
+
+    Returns the cleaned title, or ``None`` on any failure so the
+    caller can fall back to the provisional title. Never raises.
+    Kept as the simple seam over generate_title_outcome().
+    """
+    outcome = await generate_title_outcome(user_message, assistant_message, client=client)
+    return outcome.title
 
 
 def _word_count(title: str) -> int:
@@ -154,10 +376,10 @@ async def apply_title_after_first_reply(
     1. Load the conversation row (must exist and belong to user_id).
     2. Skip if the title was already set manually (title_source == 'manual').
     3. Generate an LLM title from the first exchange.
-    4. If generation succeeds and yields 3-6 words, update title +
+    4. If generation yields a usable title, update title +
        title_source='generated', record credit cost and audit event.
     5. If generation fails, keep the provisional title and audit the
-       failure as a titled event with source='provisional'.
+       failure with its specific reason.
     """
     _owns_session = db is None
     if _owns_session:
@@ -216,16 +438,18 @@ async def _run_title_flow(
         if conv.title_source in ("manual", "generated"):
             return
 
-        generated = await generate_llm_title(user_message, assistant_message)
+        outcome = await generate_title_outcome(user_message, assistant_message)
 
-        if generated and 3 <= _word_count(generated) <= 6:
+        if outcome.title:
+            model_used = outcome.model or _TITLE_MODEL
             # Record credit cost (small but never free/invisible).
             await _record_title_credit(
-                db, conv, user_id, conversation_id, generated, correlation_id
+                db, conv, user_id, conversation_id, outcome.title,
+                correlation_id, model=model_used,
             )
-            conv.title = generated
+            conv.title = outcome.title
             conv.title_source = "generated"
-            conv.title_model = _TITLE_MODEL
+            conv.title_model = model_used
 
             # All state changes (title, credit ledger, credit_settled audit,
             # conversation_titled audit) committed atomically in one transaction
@@ -237,17 +461,29 @@ async def _run_title_flow(
                     conversation_id=conversation_id,
                     correlation_id=correlation_id,
                     status="succeeded",
-                    model=_TITLE_MODEL,
+                    model=model_used,
                     event_metadata={
                         "source": "generated",
-                        "word_count": _word_count(generated),
+                        "word_count": _word_count(outcome.title),
+                        "raw_word_count": outcome.raw_word_count,
+                        "truncated": outcome.truncated,
+                        "fallback_used": model_used != _TITLE_MODEL,
                     },
                 )
             )
             await db.commit()
         else:
-            # Generation failed or produced invalid length — keep
-            # provisional title. Audit the attempt as failed.
+            # Generation failed — keep the provisional title and audit
+            # the attempt with the specific reason so the failure is
+            # diagnosable from the audit panel alone (issue #99).
+            metadata = {
+                "source": "provisional",
+                "reason": outcome.reason,
+                "raw_word_count": outcome.raw_word_count,
+                "error_type": outcome.error_type,
+                "finish_reason": outcome.finish_reason,
+                "model_attempted": outcome.model,
+            }
             db.add(
                 AuditEvent(
                     event_name="conversation_titled",
@@ -255,9 +491,9 @@ async def _run_title_flow(
                     conversation_id=conversation_id,
                     correlation_id=correlation_id,
                     status="failed",
-                    model=_TITLE_MODEL,
-                    error_message="title_generation_failed_or_invalid",
-                    event_metadata={"source": "provisional"},
+                    model=outcome.model or _TITLE_MODEL,
+                    error_message=outcome.reason,
+                    event_metadata={k: v for k, v in metadata.items() if v is not None},
                 )
             )
             await db.commit()
@@ -276,11 +512,14 @@ async def _record_title_credit(
     conversation_id: str,
     title: str,
     correlation_id: str,
+    model: str = _TITLE_MODEL,
 ) -> None:
     """Record title generation cost in the credit ledger.
 
     Creates a CreditAccount if one does not exist (lazy creation), then
     reserves and settles the small title-generation cost atomically.
+    ``model`` is the model that actually produced the title (the title
+    model, or the primary model when the fallback path was used).
     """
     from sqlalchemy import select
 
@@ -318,7 +557,7 @@ async def _record_title_credit(
             description="conversation title generation",
             entry_metadata={
                 "task": "title_generation",
-                "model": _TITLE_MODEL,
+                "model": model,
                 "title": title,
             },
         )
@@ -331,7 +570,7 @@ async def _record_title_credit(
             correlation_id=correlation_id,
             status="succeeded",
             cost_cents=cost_cents,
-            model=_TITLE_MODEL,
+            model=model,
             event_metadata={"task": "title_generation"},
         )
     )

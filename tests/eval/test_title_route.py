@@ -7,7 +7,7 @@ Drives POST /chat/{id}/message through the real route + real llm_stream
    conversation list);
 2. never overwrites the title on a second message;
 3. on generation failure, keeps the provisional title and records a failed
-   ``conversation_titled`` audit event.
+   ``conversation_titled`` audit event with the specific failure reason.
 """
 import asyncio
 import uuid
@@ -26,6 +26,11 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.main import app
+from app.services.title import (
+    TITLE_REASON_CALL_FAILED,
+    TITLE_REASON_GENERATED,
+    TitleOutcome,
+)
 
 
 async def _override_get_db(session):
@@ -67,11 +72,22 @@ async def _plain_stream(state, client=None, tools=None):
 
 
 async def _fake_generate_title(user_message, assistant_message, client=None):
-    return "Título da busca"
+    return TitleOutcome(
+        title="Título da busca",
+        reason=TITLE_REASON_GENERATED,
+        model="test-model",
+        raw_word_count=3,
+    )
 
 
 async def _fail_generate_title(user_message, assistant_message, client=None):
-    return None  # generation failure -> fallback to provisional
+    # Generation failure -> fallback to provisional, specific reason audited.
+    return TitleOutcome(
+        title=None,
+        reason=TITLE_REASON_CALL_FAILED,
+        model="test-model",
+        error_type="FakeProviderError",
+    )
 
 
 async def _title_of(db_session, user_id):
@@ -87,7 +103,7 @@ async def test_first_reply_generates_title(db_session, monkeypatch):
     that appears in the DB and in the conversation list."""
     user = await _make_user(db_session)
     monkeypatch.setattr(chat_mod, "llm_stream", _plain_stream)
-    monkeypatch.setattr(title_mod, "generate_llm_title", _fake_generate_title)
+    monkeypatch.setattr(title_mod, "generate_title_outcome", _fake_generate_title)
 
     resp = await _post_async(db_session, user, "Diga olá", conv_id="new")
     assert resp.status_code == 200, resp.text
@@ -138,9 +154,14 @@ async def test_second_message_does_not_overwrite_title(db_session, monkeypatch):
     # Second message: a different title generator is in place, but since the
     # conversation already exists no title job runs, so the title is kept.
     async def _other_title(user_message, assistant_message, client=None):
-        return "Outro título"
+        return TitleOutcome(
+            title="Outro título",
+            reason=TITLE_REASON_GENERATED,
+            model="test-model",
+            raw_word_count=2,
+        )
 
-    monkeypatch.setattr(title_mod, "generate_llm_title", _other_title)
+    monkeypatch.setattr(title_mod, "generate_title_outcome", _other_title)
     await _post_async(db_session, user, "outra mensagem", conv_id=conv.id)
 
     conv = await _title_of(db_session, user.id)
@@ -153,10 +174,10 @@ async def test_title_generation_failure_keeps_provisional_and_audits(
     db_session, monkeypatch
 ):
     """Generation failure keeps the provisional title and records a failed
-    ``conversation_titled`` audit event."""
+    ``conversation_titled`` audit event with the specific reason."""
     user = await _make_user(db_session)
     monkeypatch.setattr(chat_mod, "llm_stream", _plain_stream)
-    monkeypatch.setattr(title_mod, "generate_llm_title", _fail_generate_title)
+    monkeypatch.setattr(title_mod, "generate_title_outcome", _fail_generate_title)
 
     resp = await _post_async(db_session, user, "Diga olá", conv_id="new")
     assert resp.status_code == 200, resp.text
@@ -180,7 +201,7 @@ async def test_title_generation_failure_keeps_provisional_and_audits(
     assert conv.title == "Diga olá", conv.title
     assert conv.title_source == "provisional", conv.title_source
 
-    # Failed conversation_titled audit event recorded.
+    # Failed conversation_titled audit event recorded with specific reason.
     result = await db_session.execute(
         select(AuditEvent).where(
             AuditEvent.event_name == "conversation_titled",
@@ -188,4 +209,8 @@ async def test_title_generation_failure_keeps_provisional_and_audits(
             AuditEvent.status == "failed",
         )
     )
-    assert result.scalars().all(), "no failed conversation_titled audit event"
+    failed_events = result.scalars().all()
+    assert failed_events, "no failed conversation_titled audit event"
+    assert any(
+        e.error_message == TITLE_REASON_CALL_FAILED for e in failed_events
+    ), [e.error_message for e in failed_events]
