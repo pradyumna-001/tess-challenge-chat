@@ -246,3 +246,64 @@ def test_send_message_stream_error(client, monkeypatch):
         and getattr(a, "status", None) == "failed"
         for a in added
     ), added
+
+
+# ---------------------------------------------------------------------------
+# Auto-title trigger (issue #99)
+# ---------------------------------------------------------------------------
+
+def test_first_exchange_on_precreated_conversation_schedules_title(client, monkeypatch):
+    """UI flow: conversation pre-created via POST /conversations (title None),
+    then first message posted to /{id}/message must set the provisional title
+    and schedule LLM title generation after the reply (issue #99)."""
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    conversation.title = None
+    conversation.title_source = "provisional"
+    session = _mock_session(conversation=conversation, messages=[])
+    monkeypatch.setattr(
+        chat_mod, "llm_stream", _fake_llm_stream(["Resposta completa."])
+    )
+    scheduled = []
+    monkeypatch.setattr(
+        chat_mod,
+        "schedule_title_after_first_reply",
+        lambda **kwargs: scheduled.append(kwargs),
+    )
+    resp = _post(client, FAKE_CONV_ID, "Explique fotossíntese", session)
+    assert resp.status_code == 200, resp.text
+    assert "event: done" in resp.text
+    # Provisional title applied immediately on the first message.
+    assert conversation.title == "Explique fotossíntese"
+    assert conversation.title_source == "provisional"
+    # LLM title generation scheduled exactly once for this conversation.
+    assert len(scheduled) == 1
+    assert scheduled[0]["conversation_id"] == FAKE_CONV_ID
+    assert scheduled[0]["user_message"] == "Explique fotossíntese"
+    assert scheduled[0]["assistant_message"] == "Resposta completa."
+
+
+def test_second_exchange_does_not_schedule_title(client, monkeypatch):
+    """Later turns must not re-trigger title generation (issue #99)."""
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    conversation.title = "Fotossíntese explicada"
+    conversation.title_source = "generated"
+    history = [
+        {"role": "user", "content": "Explique fotossíntese"},
+        {"role": "assistant", "content": "Resposta completa."},
+        {"role": "user", "content": "E a respiração celular?"},
+    ]
+    session = _mock_session(conversation=conversation, messages=history)
+    monkeypatch.setattr(
+        chat_mod, "llm_stream", _fake_llm_stream(["Outra resposta."])
+    )
+    scheduled = []
+    monkeypatch.setattr(
+        chat_mod,
+        "schedule_title_after_first_reply",
+        lambda **kwargs: scheduled.append(kwargs),
+    )
+    resp = _post(client, FAKE_CONV_ID, "E a respiração celular?", session)
+    assert resp.status_code == 200, resp.text
+    assert scheduled == []
+    # Existing generated title untouched.
+    assert conversation.title == "Fotossíntese explicada"
