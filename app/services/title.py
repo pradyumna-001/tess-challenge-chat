@@ -174,6 +174,23 @@ async def apply_title_after_first_reply(
                               assistant_message, correlation_id)
 
 
+_pending_title_tasks: set[asyncio.Task] = set()
+
+
+def schedule_title_after_first_reply(**kwargs) -> asyncio.Task:
+    """Schedule title generation as a fire-and-forget asyncio task.
+
+    Keeps a strong reference to the task until it completes so it cannot
+    be garbage-collected mid-execution. Used by the chat route from inside
+    the streaming generator, where Starlette BackgroundTasks added after
+    the response has been returned may never run (issue #99).
+    """
+    task = asyncio.create_task(apply_title_after_first_reply(**kwargs))
+    _pending_title_tasks.add(task)
+    task.add_done_callback(_pending_title_tasks.discard)
+    return task
+
+
 async def _run_title_flow(
     db: AsyncSession,
     conversation_id: str,
@@ -194,8 +211,9 @@ async def _run_title_flow(
         if conv is None:
             return
 
-        # Manual titles are never overwritten.
-        if conv.title_source == "manual":
+        # Manual titles are never overwritten, and a generated title is
+        # final: later turns must not regenerate it (issue #99).
+        if conv.title_source in ("manual", "generated"):
             return
 
         generated = await generate_llm_title(user_message, assistant_message)
