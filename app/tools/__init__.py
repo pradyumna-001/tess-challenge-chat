@@ -15,8 +15,8 @@ defense).
 
 from app.tools.calculator import CalculatorInput, calculate
 from app.tools.datetime_now import DatetimeNowInput, datetime_now
-from app.tools.web_search import WebSearchInput, web_search
 from app.tools.web_scrape import WebScrapeInput, web_scrape
+from app.tools.web_search import WebSearchInput, web_search
 
 __all__ = [
     "CalculatorInput",
