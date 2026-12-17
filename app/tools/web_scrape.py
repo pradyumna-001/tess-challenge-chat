@@ -141,8 +141,15 @@ async def web_scrape(
 
         results: list[WebScrapeResult] = []
         for item in raw_results:
-            content = (item.get("content") or "")[:_MAX_CONTENT_CHARS]
-            if len(item.get("content") or "") > _MAX_CONTENT_CHARS:
+            raw_content = item.get("content") or ""
+            # A dead/unreachable URL can come back as a result row with
+            # empty content. That is a failed extraction, not a success:
+            # skip empty rows so the no-results path below reports it as
+            # a typed tool_no_results error (issue #43 sad path).
+            if not raw_content.strip():
+                continue
+            content = raw_content[:_MAX_CONTENT_CHARS]
+            if len(raw_content) > _MAX_CONTENT_CHARS:
                 content += " … [truncated]"
             results.append(
                 WebScrapeResult(
@@ -152,7 +159,17 @@ async def web_scrape(
                 )
             )
 
-        first = results[0] if results else None
+        if not results:
+            return WebScrapeOutput(
+                results=[],
+                source_url=None,
+                title=data.get("answer"),
+                fetched_at=_now_iso(),
+                error="no content extracted for URL",
+                error_type="tool_no_results",
+            )
+
+        first = results[0]
         return WebScrapeOutput(
             results=results,
             source_url=first.url if first else str(url),
