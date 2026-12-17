@@ -22,6 +22,7 @@ A Trilha nasceu de uma convicção simples: **IA em produção precisa provar o 
 - **Auditoria por conversa** — o botão "Auditoria" reconstrói a conversa turno a turno: eventos, ferramenta chamada, tokens de entrada/saída, custo e latência, com totais por conversa. É a prova central do produto: qualquer turno pode ser reconstruído a partir da trilha, sem acesso ao banco.
 - **Contabilização de créditos** — uso real por chamada (tokens de prompt/completion) registrado em ledger reserve/settle e visível no painel de auditoria. O bloqueio por teto está implementado; a demonstração do bloqueio ainda não foi executada.
 - **Autenticação** — JWT + bcrypt, com conta demo semeada para a demonstração pública.
+- **Título automático de conversa** — a primeira troca gera um título curto para a conversa (com título provisório imediato e evento de auditoria `conversation_titled`); provado ao vivo no link público.
 - **Estados cuidados** — tela de boas-vindas, conversa não encontrada com caminho de volta, erros legíveis sem códigos crus.
 - **Deploy** — container Docker único no Railway (FastAPI serve API + frontend React), health check profundo em `/api/health` (banco, Redis, LLM, ferramentas).
 - **Arquitetura documentada** — 46 ADRs em `docs/adr/`.
@@ -32,7 +33,6 @@ A Trilha nasceu de uma convicção simples: **IA em produção precisa provar o 
 - **Citação confiável no scraping** — fazer as respostas citarem o conteúdo extraído, com fallback para URL morta.
 - **Compartilhamento de conversas** — link somente-leitura (schema `shares` pronto).
 - **Compactação automática de histórico** — tabela `compaction_snapshots` pronta; gatilho e prova pendentes.
-- **Título automático de conversa** — implementado (PR #73); o disparo no link público está em correção (issue #99).
 - **MCP e conectores** — suporte a MCP e conectores externos (Drive, Gmail).
 - **Cadastro próprio** — hoje a demo usa conta semeada; auto-cadastro é a próxima feature de conta.
 - **Memória entre conversas** — desenho MAGMA-lite registrado na issue #69.
