@@ -1,51 +1,43 @@
 # Trilha
 
-**Public link:** https://tess-challenge-chat-production.up.railway.app
+**Demo ao vivo:** https://tess-challenge-chat-production.up.railway.app
 
-Chat with agents, compacted memory, and full audit. Tess technical challenge — delivery 16/12/2026.
+Chat com agentes, ferramentas externas e auditoria completa — cada turno registrado com eventos, tokens e custo, visível para o próprio usuário.
+
+A Trilha nasceu de uma convicção simples: **IA em produção precisa provar o que fez.** Por isso cada conversa persiste em PostgreSQL, cada ferramenta opera sob um contrato estrito (input validado, timeout, erro tipado, citação obrigatória) e cada turno gera uma trilha de auditoria reconstruível — sem abrir o banco.
+
+[![Vídeo de demonstração (47s)](https://img.youtube.com/vi/a6LtWj2siP8/hqdefault.jpg)](https://youtube.com/shorts/a6LtWj2siP8)
 
 ---
 
-## Implementation Status
+## O que funciona hoje
 
-| Area | Status | Evidence |
-|---|---|---|
-| Architecture decisions | ✅ Complete | 46 ADRs in `docs/adr/` |
-| Database schema | ✅ Complete | 14 tables via Alembic |
-| Auth (JWT + bcrypt) | ✅ Complete | Seeded evaluator account (see delivery note) |
-| Streaming chat (SSE) | ✅ Complete | Live on public link; markdown renders during streaming, identical after reload |
-| Frontend (React TS) | ✅ Complete | Conversations list, welcome state, not-found states, stop generation |
-| Tools: calculator + datetime | ✅ Complete | Calculator proven live (17×23+5 = 396) with audit events |
-| Tools: web search (Tavily) | ✅ Complete | Fires only for time-sensitive questions; audit shows `web_search` events; declares when sources do not support an answer |
-| Tools: web scraping (Tavily Extract) | ⚠️ Implemented, citation not reliable yet | Tool fires and audits live; extracted-content citation not consistently used in answers |
-| Audit trail UI | ✅ Complete | "Auditoria" button per conversation: events, tokens, cost, latency |
-| Credit accounting | ✅ Complete | Real per-call usage (prompt/completion tokens) recorded and shown in audit panel |
-| Credit cap enforcement | ⚠️ Implemented, blocking not demonstrated | Reserve/settle in ledger; cap-block proof not run in eval window |
-| File upload (image/PDF) | ✅ Complete | `POST /api/upload` live: PNG/PDF attach with preview, validated and audited |
-| Vision / PDF analysis | ❌ Declared cut | Uploaded payload not yet passed to the model; analysis is the next slice |
-| Conversation sharing | ❌ Declared cut | Schema (`shares`) exists; read-only link flow not completed |
-| Auto-compaction | ❌ Declared cut | Schema (`compaction_snapshots`) exists; trigger/probe proof not run |
-| Auto-title | ⚠️ Implemented, not firing live | PR #73 merged; title generation not observed on public link |
-| Cloud deploy | ✅ Complete | Railway Hobby, single Docker container, public link live |
-| MCP / external connectors | ❌ Declared cut | Differentials deferred until mandatory core is proven (cut rule) |
+- **Conversas múltiplas com histórico persistido** — PostgreSQL + SQLAlchemy async; lista de conversas, renomear, excluir; o histórico sobrevive a reload sem misturar conversas.
+- **Streaming com markdown íntegro** — respostas em SSE com markdown renderizado durante o streaming e idêntico após reload; botão "Parar geração" mantém a resposta parcial.
+- **Ferramentas sob contrato estrito:**
+  - Busca na web (Tavily) — o modelo só busca para perguntas sensíveis ao tempo; quando as fontes não sustentam uma resposta, ele declara em vez de inventar. Cada chamada é auditada.
+  - Scraping (Tavily Extract) — dispara e audita no link público; a citação do conteúdo extraído ainda não é consistente nas respostas (ver Roadmap).
+  - Calculadora determinística e data/hora — provadas ao vivo (17×23+5 = 396) com eventos de auditoria.
+  - Upload de imagem/PDF — `POST /api/upload` no ar: anexa PNG/PDF com preview, validado e auditado no servidor.
+- **Auditoria por conversa** — o botão "Auditoria" reconstrói a conversa turno a turno: eventos, ferramenta chamada, tokens de entrada/saída, custo e latência, com totais por conversa. É a prova central do produto: qualquer turno pode ser reconstruído a partir da trilha, sem acesso ao banco.
+- **Contabilização de créditos** — uso real por chamada (tokens de prompt/completion) registrado em ledger reserve/settle e visível no painel de auditoria. O bloqueio por teto está implementado; a demonstração do bloqueio ainda não foi executada.
+- **Autenticação** — JWT + bcrypt, com conta demo semeada para a demonstração pública.
+- **Estados cuidados** — tela de boas-vindas, conversa não encontrada com caminho de volta, erros legíveis sem códigos crus.
+- **Deploy** — container Docker único no Railway (FastAPI serve API + frontend React), health check profundo em `/api/health` (banco, Redis, LLM, ferramentas).
+- **Arquitetura documentada** — 46 ADRs em `docs/adr/`.
 
-## What the system does (requirement by requirement)
+## Roadmap
 
-| Requirement | How it is met |
-|---|---|
-| Multiple conversations with persisted history | PostgreSQL + SQLAlchemy async; conversations list, rename, delete; history survives reload |
-| Tools with internet access | `web_search` (Tavily): the model selects search only for time-sensitive questions; every call is audited; when sources do not support an answer, the model says so instead of inventing. Deterministic tools (calculator, datetime) share the same tool contract |
-| Web scraping | `web_scrape` (Tavily Extract) merged and firing live with audit events; answers do not yet consistently cite the extracted content — declared as implemented, not fully proven |
-| Images and vision | Upload endpoint live (validated, audited, preview in UI); the payload is not yet passed to the VLM (`nemotron-3.5-super-vl-120b-a12b`) — analysis declared as next slice |
-| PDFs in chat | Same upload path live; PDF extraction/analysis not yet wired to the model — declared cut |
-| Share conversation | Declared cut: schema ready, flow not completed |
-| Cloud deploy with public link | Single Docker container; FastAPI serves API + React frontend; `/api/health` deep check (DB, Redis, LLM, tools) |
-| Database persistence | 14 relational tables; JSONB for variable payloads; append-only credit ledger and audit events |
-| Auto-compaction | Declared cut: snapshots table exists; compaction trigger not proven |
-| Credit/token cap with accounting | Real usage per call recorded in the ledger and visible per message in the audit panel (e.g. entrada 1016 · saída 33 · total 1049 · $0.0030); cap blocking implemented, not demonstrated live |
-| Complete audit of flows/events | Append-only `audit_events` with `correlation_id`; the in-app "Auditoria" panel reconstructs a conversation turn by turn (message, tool calls, tokens, cost, latency) |
+- **Análise de imagem e PDF pelo modelo** — o upload já funciona; falta passar o payload ao modelo de visão.
+- **Citação confiável no scraping** — fazer as respostas citarem o conteúdo extraído, com fallback para URL morta.
+- **Compartilhamento de conversas** — link somente-leitura (schema `shares` pronto).
+- **Compactação automática de histórico** — tabela `compaction_snapshots` pronta; gatilho e prova pendentes.
+- **Título automático de conversa** — implementado (PR #73); o disparo no link público está em correção (issue #99).
+- **MCP e conectores** — suporte a MCP e conectores externos (Drive, Gmail).
+- **Cadastro próprio** — hoje a demo usa conta semeada; auto-cadastro é a próxima feature de conta.
+- **Memória entre conversas** — desenho MAGMA-lite registrado na issue #69.
 
-## Architecture
+## Arquitetura
 
 ```mermaid
 graph TD
@@ -85,125 +77,83 @@ graph TD
     style DB fill:#e8f5e9,stroke:#333
 ```
 
-**Data model (14 tables):**
+**Modelo de dados (14 tabelas):**
 `users`, `conversations`, `messages`, `message_parts`, `documents`, `document_chunks`, `tool_definitions`, `tool_calls`, `shares`, `credit_accounts`, `credit_ledger_entries`, `audit_events`, `compaction_snapshots`, `settings`
 
-**Principle:** transactional relational core + append-only events + rebuildable derivatives. Derivatives can be deleted and regenerated; source of truth never depends on derivatives.
+**Princípio:** núcleo relacional transacional + eventos append-only + derivados reconstruíveis. Derivados podem ser apagados e regenerados; a fonte da verdade nunca depende de derivados.
 
----
+A trilha de auditoria usa `audit_events` append-only com `correlation_id` por turno e taxonomia fixa de eventos (`message_sent`, `tool_call_started`, `tool_call_succeeded`, `tool_call_failed`, `credit_settled`, `document_uploaded`, entre outros), cada um com tokens, custo e latência — é o que alimenta o painel "Auditoria" da interface.
 
-## Key decisions
+## Decisões-chave
 
-All 34 architectural decisions are logged in `docs/adr/` (following finAgent's pattern: Status / Context / Decision / Rationale / Consequences / Options Considered / Compliance / Notes / References). The most consequential ones:
+Todas as decisões de arquitetura estão registradas em `docs/adr/` (formato: Status / Contexto / Decisão / Justificativa / Consequências / Opções consideradas / Conformidade / Notas / Referências). As mais consequentes:
 
-| ADR | Decision | Trade-off |
+| ADR | Decisão | Trade-off |
 |---|---|---|
-| 001 | Stack: LangGraph + FastAPI + React TypeScript | 2 services; simple to debug |
-| 002 | LLM: NVIDIA NIM + nemotron-3.5-super-vl-120b-a12b | ~40 RPM free tier; fallback needed |
-| 003 | Auth: JWT (HS256) + bcrypt | No revocation until expiry |
-| 005 | Compaction: hybrid preserve+summarize | Loses summary nuance |
-| 008 | Credits: reserve/settle atomic, per-call usage | Transaction atomicity complexity |
-| 014 | Audit: correlation_id + fixed taxonomy | Append-only table grows |
-| 018 | Deploy: single Docker container | Single point of failure (acceptable for eval window) |
-| 019 | DB: PostgreSQL + SQLAlchemy async + Alembic | More setup than SQLite |
-| 020 | Streaming: SSE | Browser connection limits |
-| 027 | Schema: Alembic-first, 14 tables | More upfront work |
-| 030 | Health check: deep (DB+Redis+LLM+tools) | Slower than DB-only check |
+| 001 | Stack: LangGraph + FastAPI + React TypeScript | 2 serviços; simples de depurar |
+| 002 | LLM: NVIDIA NIM + nemotron-3.5-super-vl-120b-a12b | ~40 RPM no free tier; fallback necessário |
+| 003 | Auth: JWT (HS256) + bcrypt | Sem revogação até expirar |
+| 005 | Compactação: híbrida preservar+resumir | Perde nuances do resumo |
+| 008 | Créditos: reserve/settle atômico, uso por chamada | Complexidade de atomicidade transacional |
+| 014 | Auditoria: correlation_id + taxonomia fixa | Tabela append-only cresce |
+| 018 | Deploy: container Docker único | Ponto único de falha (aceitável para a demo) |
+| 019 | Banco: PostgreSQL + SQLAlchemy async + Alembic | Mais setup que SQLite |
+| 020 | Streaming: SSE | Limites de conexão do navegador |
+| 027 | Schema: Alembic-first, 14 tabelas | Mais trabalho inicial |
+| 030 | Health check: profundo (DB+Redis+LLM+ferramentas) | Mais lento que só-banco |
 
-See `docs/adr/` for all decisions.
+Veja `docs/adr/` para todas as decisões.
 
----
+## Stack
 
-## How to evaluate (eval checklist)
-
-- [x] **Persistence:** two conversations created; histories recover after reload without mixing
-- [x] **Tool happy (deterministic):** "Quanto é 17 * 23 + 5?" → 396, with `tool_call_started/succeeded` in audit
-- [x] **Tool selection:** time-sensitive question triggers `web_search`; timeless question ("capital da França") answers directly with zero tool calls
-- [x] **Tool honesty:** when search results do not support an answer, the model declares it instead of inventing
-- [x] **Scraping fires:** `web_scrape` tool events recorded in audit for URL requests
-- [ ] **Scraping citation:** extracted content not yet consistently cited in answers
-- [x] **Upload:** PNG and PDF attach with preview, no error; upload validated server-side
-- [ ] **PDF / Vision analysis:** payload not yet passed to the model — declared cut
-- [ ] **Sharing / Compaction:** declared cuts (schema ready)
-- [x] **Credits accounting:** per-message tokens and cost visible in audit panel; conversation totals shown
-- [ ] **Credits cap blocking:** implemented, not demonstrated
-- [x] **Audit:** audit panel reconstructs a full conversation (messages, tools, tokens, cost)
-- [x] **Stranger:** public link works in anonymous window with seeded account; no secrets in repo
-
-## Conscious cuts
-
-| Item | Reason |
-|---|---|
-| Vision / PDF analysis | Upload endpoint live; model analysis wiring is the next vertical slice |
-| Scraping citation quality | Tool fires and audits; answers do not yet consistently cite extracted content |
-| Sharing, auto-compaction | Schema ready; flows not completed in the 2-day window |
-| Credit cap blocking proof | Accounting proven; blocking demonstration deferred |
-| MCP, external connectors (Drive/Gmail) | Differentials deferred until mandatory core is proven |
-| Self-registration | Seeded evaluator account for this delivery; registration is the next feature |
-| Cross-conversation memory | Designed (issue #69), never a requirement |
+LangGraph + FastAPI · React com TypeScript · PostgreSQL (SQLAlchemy async + Alembic) · Redis · container único · NVIDIA NIM · Tavily
 
 ## Deploy
 
-**Platform:** Railway Hobby — single Docker container with managed PostgreSQL + Redis add-ons.
+**Plataforma:** Railway — container Docker único com PostgreSQL e Redis gerenciados.
 
-**Public link:** https://tess-challenge-chat-production.up.railway.app
+**Demo ao vivo:** https://tess-challenge-chat-production.up.railway.app
 
-**Health check:** `GET https://tess-challenge-chat-production.up.railway.app/api/health` returns `{"status": "ok", "dependencies": {"db": "ok", "redis": "ok", "llm": "ok", "tools": "ok"}}` (HTTP 200 when all dependencies are reachable; HTTP 503 degraded when any dependency is down).
+**Health check:** `GET /api/health` retorna `{"status": "ok", "dependencies": {"db": "ok", "redis": "ok", "llm": "ok", "tools": "ok"}}` (HTTP 200 com todas as dependências acessíveis; HTTP 503 degradado quando alguma está fora).
 
-**Deploy configuration:** `railway.toml` at repo root (Docker build, `/api/health` path, restart policy `on_failure`).
+**Configuração:** `railway.toml` na raiz (build Docker, health path `/api/health`, restart `on_failure`). Migrações rodam na subida do container (`alembic upgrade head` no CMD do Dockerfile).
 
-**Migrations:** `alembic upgrade head` runs automatically on container startup via the Dockerfile CMD, so tables are created on every deploy.
-
-**Railway environment variables (set in Railway dashboard, never committed):**
-- `DATABASE_URL` — Railway managed PostgreSQL async DSN
-- `MIGRATION_DATABASE_URL` — Railway managed PostgreSQL sync DSN (for Alembic)
-- `SECRET_KEY` — JWT signing key
-- `NVIDIA_API_KEY` — NVIDIA NIM API key
-- `TAVILY_API_KEY` — Tavily search/scrape API key
-- `REDIS_URL` — Railway managed Redis URL
+**Variáveis de ambiente (no painel do Railway, nunca commitadas):**
+- `DATABASE_URL` — PostgreSQL async gerenciado
+- `MIGRATION_DATABASE_URL` — PostgreSQL sync (Alembic)
+- `SECRET_KEY` — chave de assinatura JWT
+- `NVIDIA_API_KEY` — NVIDIA NIM
+- `TAVILY_API_KEY` — busca/scraping Tavily
+- `REDIS_URL` — Redis gerenciado
 - `ENVIRONMENT=production`
 
----
-
-## How to run locally
+## Como rodar localmente
 
 ```bash
-# 1. Copy environment template
+# 1. Copie o template de ambiente
 cp .env.example .env
-# Edit .env with real values (never commit .env)
+# Edite .env com valores reais (nunca commite .env)
 
-# 2. Start infrastructure
-docker-compose up -d  # or docker run for single container
+# 2. Suba a infraestrutura
+docker-compose up -d
 
-# 3. Run migrations
+# 3. Rode as migrações
 alembic upgrade head
 
-# 4. Start backend
+# 4. Suba o backend
 uvicorn app.main:app --reload --port 8000
 
-# 5. Start frontend (if separate)
-cd frontend && npm install && npm run dev  # port 5173
+# 5. Suba o frontend (se separado)
+cd frontend && npm install && npm run dev  # porta 5173
 ```
 
-**Required environment variables (no real secrets):**
-- `DATABASE_URL` — PostgreSQL async DSN (local) / Railway managed Postgres (deploy)
-- `NVIDIA_API_KEY` — NVIDIA NIM (do not commit)
+**Variáveis necessárias (sem segredos reais):**
+- `DATABASE_URL` — PostgreSQL async (local) / gerenciado (deploy)
+- `NVIDIA_API_KEY` — NVIDIA NIM (não commitar)
 - `NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1`
 - `NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b`
 - `NVIDIA_FALLBACK_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`
-- `SECRET_KEY` — JWT signing (do not commit)
-- `REDIS_URL` — Redis URL (local) / Railway managed Redis (deploy)
-- `TAVILY_API_KEY` — web search/scrape (do not commit)
-- `RAILWAY_TOKEN` — Railway deploy token (do not commit)
-
-
----
-
-## Next steps
-
-1. Pass uploaded payloads to the model → vision + PDF proofs
-2. Make scraping answers cite extracted content; dead-URL fallback proof
-3. Sharing flow + compaction trigger with probe evals
-4. Demonstrate credit cap blocking; global audit view
-5. Self-registration; MCP/connectors as differentials
-
+- `SECRET_KEY` — assinatura JWT (não commitar)
+- `REDIS_URL` — Redis (local) / gerenciado (deploy)
+- `TAVILY_API_KEY` — busca/scraping (não commitar)
+- `RAILWAY_TOKEN` — token de deploy (não commitar)
