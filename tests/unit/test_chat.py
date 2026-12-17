@@ -58,7 +58,33 @@ def _mock_session(conversation=None, messages=None, scalar_one_value=1):
         else:
             stub_messages.append(m)
     result.scalars.return_value.all.return_value = stub_messages
-    session.execute = AsyncMock(return_value=result)
+
+    # Credit reserve/settle now runs on the chat path. Return a real-shaped
+    # account for CreditAccount queries and no prior ledger entry for
+    # idempotency lookups, instead of leaking the conversation mock into
+    # balance arithmetic.
+    credit_account = SimpleNamespace(
+        id="credit-account-1",
+        user_id=FAKE_USER_ID,
+        balance_cents=0,
+        cap_cents=10000,
+    )
+    credit_account_result = MagicMock()
+    credit_account_result.scalar_one_or_none.return_value = credit_account
+    ledger_entry_result = MagicMock()
+    ledger_entry_result.scalar_one_or_none.return_value = None
+
+    async def _execute(statement, *args, **kwargs):
+        descriptions = getattr(statement, "column_descriptions", [])
+        entity = descriptions[0].get("entity") if descriptions else None
+        entity_name = getattr(entity, "__name__", None)
+        if entity_name == "CreditAccount":
+            return credit_account_result
+        if entity_name == "CreditLedgerEntry":
+            return ledger_entry_result
+        return result
+
+    session.execute = AsyncMock(side_effect=_execute)
     session.add = MagicMock()
     session.commit = AsyncMock()
     session.flush = AsyncMock()

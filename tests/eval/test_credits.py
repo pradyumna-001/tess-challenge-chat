@@ -16,6 +16,7 @@ title scheduler (which would add its own 1-cent ledger entry) stays out
 of these assertions.
 """
 
+import json
 import uuid
 
 import pytest
@@ -30,6 +31,7 @@ from app.db.models import (
     CreditAccount,
     CreditLedgerEntry,
     Message,
+    MessagePart,
     User,
 )
 from app.db.session import get_db
@@ -70,16 +72,31 @@ async def _seed_user_with_history(db_session, *, cap_cents: int):
     conv = Conversation(user_id=str(user.id), title="eval credits")
     db_session.add(conv)
     await db_session.flush()
-    db_session.add(Message(conversation_id=str(conv.id), role="user", content="oi"))
-    db_session.add(
-        Message(conversation_id=str(conv.id), role="assistant", content="olá")
-    )
+    for order_number, role, content in (
+        (1, "user", "oi"),
+        (2, "assistant", "olá"),
+    ):
+        message = Message(
+            conversation_id=str(conv.id),
+            role=role,
+            order_number=order_number,
+        )
+        db_session.add(message)
+        await db_session.flush()
+        db_session.add(
+            MessagePart(
+                message_id=message.id,
+                type="text",
+                content=content,
+                order_index=0,
+            )
+        )
     await db_session.flush()
     return user, account, conv
 
 
-async def _post_message(db_session, user, conv):
-    token = create_access_token(str(user.id))
+async def _post_message(db_session, user, conv, *, correlation_id=None):
+    token = create_access_token({"sub": str(user.id)})
     transport = ASGITransport(app=app)
 
     async def _override_get_db():
@@ -88,10 +105,13 @@ async def _post_message(db_session, user, conv):
     app.dependency_overrides[get_db] = _override_get_db
     try:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
+            headers = {"Authorization": f"Bearer {token}"}
+            if correlation_id is not None:
+                headers["X-Correlation-ID"] = correlation_id
             resp = await client.post(
                 f"/api/chat/{conv.id}/message",
                 json={"content": "Qual é a capital da França?"},
-                headers={"Authorization": f"Bearer {token}"},
+                headers=headers,
             )
     finally:
         app.dependency_overrides.pop(get_db, None)
@@ -125,7 +145,10 @@ async def test_cap_blocks_before_provider_call(db_session, monkeypatch):
 
     assert fake.calls == 0, "provider must not be called when the cap blocks"
     assert "event: error" in body
-    assert "Limite de créditos" in body
+    payload = json.loads(
+        next(line[6:] for line in body.splitlines() if line.startswith("data: "))
+    )
+    assert "Limite de créditos" in payload["message"]
     assert "event: done" not in body
 
     names = [e.event_name for e in await _events(db_session, conv)]
@@ -224,3 +247,64 @@ async def test_stream_error_releases_reserve(db_session, monkeypatch):
     events = await _events(db_session, conv)
     settled = [e for e in events if e.event_name == "credit_settled"]
     assert settled and settled[0].cost_cents == 0
+
+
+@pytest.mark.asyncio
+async def test_reserve_retry_with_exact_cap_is_idempotent(db_session):
+    """Retrying a reserve that consumed the last cents stays covered."""
+    user, account, conv = await _seed_user_with_history(db_session, cap_cents=5)
+    turn_key = f"reserve-retry-{uuid.uuid4().hex}"
+
+    first = await credits.reserve_for_turn(
+        db_session,
+        user_id=str(user.id),
+        conversation_id=str(conv.id),
+        correlation_id="reserve-retry",
+        turn_key=turn_key,
+    )
+    second = await credits.reserve_for_turn(
+        db_session,
+        user_id=str(user.id),
+        conversation_id=str(conv.id),
+        correlation_id="reserve-retry",
+        turn_key=turn_key,
+    )
+
+    assert first.ok and second.ok
+    await db_session.refresh(account)
+    assert account.balance_cents == -5
+    entries = await _ledger(db_session, user)
+    assert len(entries) == 1
+    assert entries[0].amount_cents == -5
+
+    names = [e.event_name for e in await _events(db_session, conv)]
+    assert names.count("credit_reserved") == 1
+    assert "credit_cap_reached" not in names
+
+
+@pytest.mark.asyncio
+async def test_replayed_correlation_id_does_not_reuse_turn_charge(
+    db_session, monkeypatch
+):
+    """A client-replayed X-Correlation-ID must not make a new turn free."""
+    user, account, conv = await _seed_user_with_history(db_session, cap_cents=10000)
+    fake = _FakeLLMStream(tokens_used=2000)
+    monkeypatch.setattr(chat_mod, "llm_stream", fake)
+
+    await _post_message(
+        db_session, user, conv, correlation_id="replayed-correlation"
+    )
+    await _post_message(
+        db_session, user, conv, correlation_id="replayed-correlation"
+    )
+
+    assert fake.calls == 2
+    await db_session.refresh(account)
+    assert account.balance_cents == -2
+
+    entries = await _ledger(db_session, user)
+    settles = [
+        e for e in entries if (e.entry_metadata or {}).get("phase") == "settle"
+    ]
+    assert len(settles) == 2
+    assert len({e.idempotency_key for e in settles}) == 2

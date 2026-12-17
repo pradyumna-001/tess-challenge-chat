@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_manager
+from app.core.config import settings
 from app.db.models import (
     AuditEvent,
     Conversation,
@@ -41,7 +42,6 @@ from app.db.models import (
 from app.db.session import get_db
 from app.graph.checkpointer import build_state
 from app.graph.nodes import TOOLS, llm_stream, tool_execute
-from app.core.config import settings
 from app.graph.state import AgentState
 from app.services import credits
 from app.services.title import provisional_title, schedule_title_after_first_reply
@@ -225,8 +225,11 @@ async def send_message(
 ):
     """Send a message and receive a real-time streaming SSE response."""
     correlation_id = getattr(request.state, "correlation_id", None)
-    # Stable per-turn key for credit reserve/settle idempotency (ADR 013).
-    turn_key = correlation_id or uuid.uuid4().hex
+    # Server-generated per-turn key for credit reserve/settle idempotency
+    # (ADR 013). The correlation ID is client-suppliable via header, so it
+    # must never double as the idempotency key: replaying it would reuse
+    # a prior turn's settlement and make the new turn free.
+    turn_key = uuid.uuid4().hex
     user_id = str(current_user.id)
     is_new = conversation_id == "new"
 

@@ -105,6 +105,15 @@ async def reserve_for_turn(
     account = await _get_account(db, user_id, for_update=True)
     available = available_cents(account)
 
+    reserve_key = f"chat:{turn_key}:reserve"
+    if await _entry_by_key(db, reserve_key) is not None:
+        # Same turn retried after a successful reserve: already covered,
+        # even when that reserve consumed the last available cents.
+        await db.commit()
+        return ReserveResult(
+            ok=True, turn_key=turn_key, reserve_cents=estimate, available_cents=available
+        )
+
     if available < estimate:
         db.add(
             AuditEvent(
@@ -128,14 +137,6 @@ async def reserve_for_turn(
         await db.commit()
         return ReserveResult(
             ok=False, turn_key=turn_key, reserve_cents=estimate, available_cents=available
-        )
-
-    reserve_key = f"chat:{turn_key}:reserve"
-    if await _entry_by_key(db, reserve_key) is not None:
-        # Same turn retried after a successful reserve: already covered.
-        await db.commit()
-        return ReserveResult(
-            ok=True, turn_key=turn_key, reserve_cents=estimate, available_cents=available
         )
 
     account.balance_cents -= estimate
@@ -192,6 +193,10 @@ async def settle_turn(
     success (the provider did work; unmeasured is not free).
     """
     settle_key = f"chat:{turn_key}:settle"
+    # Lock the account before the idempotency check so concurrent settles
+    # for the same turn serialize and the second one observes the first
+    # settlement instead of racing the unique key.
+    account = await _get_account(db, user_id, for_update=True)
     existing = await _entry_by_key(db, settle_key)
     if existing is not None:
         meta = existing.entry_metadata or {}
@@ -202,8 +207,6 @@ async def settle_turn(
     usage_unknown = actual is None
     if usage_unknown:
         actual = 0 if stream_error else reserve
-
-    account = await _get_account(db, user_id, for_update=True)
     refund = reserve - actual
     account.balance_cents += refund
     db.add(
