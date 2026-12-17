@@ -265,6 +265,247 @@ async def test_outcome_falls_back_to_primary_model():
     assert fake_client.chat.completions.create.await_count == 2
 
 
+
+# ---------------------------------------------------------------------------
+# Empty reasoning-model responses (issue #99, third layer)
+# ---------------------------------------------------------------------------
+
+def _completion(content, reasoning=None, finish_reason="stop"):
+    """Chat-completion fake with explicit content/reasoning fields."""
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content=content, reasoning_content=reasoning
+                ),
+                finish_reason=finish_reason,
+            )
+        ]
+    )
+
+
+def _client_with(side_effect):
+    fake_client = AsyncMock()
+    fake_client.chat.completions.create = AsyncMock(side_effect=side_effect)
+    return fake_client
+
+
+@pytest.mark.asyncio
+async def test_outcome_reasoning_content_salvage():
+    """Empty content + reasoning ending in the title: salvage it."""
+    outcome = await generate_title_outcome(
+        "Qual é a capital da França?",
+        "A capital da França é Paris.",
+        client=_client_with([
+            _completion(
+                "",
+                reasoning="Preciso de um título curto.\nTítulo: Capital da França",
+            )
+        ]),
+    )
+    assert outcome.title == "Capital da França"
+    assert outcome.reason == TITLE_REASON_GENERATED
+    assert outcome.content_source == "reasoning"
+    assert outcome.content_chars == 0
+    assert outcome.reasoning_chars > 0
+
+
+@pytest.mark.asyncio
+async def test_outcome_inline_think_salvage_on_length():
+    """Length-truncated inline <think> reasoning: salvage its last line."""
+    outcome = await generate_title_outcome(
+        "Qual é a capital da França?",
+        "A capital da França é Paris.",
+        client=_client_with([
+            _completion(
+                "<think>Analisando a conversa sobre geografia.\n"
+                "O título ideal é:\nCapital da França",
+                finish_reason="length",
+            )
+        ]),
+    )
+    assert outcome.title == "Capital da França"
+    assert outcome.content_source == "reasoning"
+    assert outcome.finish_reason == "length"
+
+
+@pytest.mark.asyncio
+async def test_outcome_length_escalates_token_budget():
+    """finish_reason=length with no salvageable title retries bigger."""
+    from app.services import title as title_mod
+
+    fake_client = _client_with([
+        _completion(
+            "",
+            reasoning="Ainda estou pensando no melhor título?",
+            finish_reason="length",
+        ),
+        _completion("Capital da França"),
+    ])
+    outcome = await generate_title_outcome(
+        "Qual é a capital da França?",
+        "A capital da França é Paris.",
+        client=fake_client,
+    )
+    assert outcome.title == "Capital da França"
+    assert outcome.model == title_mod._TITLE_MODEL
+    calls = fake_client.chat.completions.create.call_args_list
+    assert len(calls) == 2
+    assert calls[0].kwargs["max_tokens"] == title_mod._TITLE_MAX_TOKENS
+    assert calls[1].kwargs["max_tokens"] == title_mod._TITLE_ESCALATED_MAX_TOKENS
+    assert len(outcome.attempts) == 2
+    assert outcome.attempts[0]["finish_reason"] == "length"
+    assert outcome.attempts[0]["reason"] == TITLE_REASON_EMPTY_RESPONSE
+
+
+@pytest.mark.asyncio
+async def test_outcome_empty_triggers_primary_fallback():
+    """Empty response from the title model falls back to the primary."""
+    from app.services import title as title_mod
+
+    outcome = await generate_title_outcome(
+        "Qual é a capital da França?",
+        "A capital da França é Paris.",
+        client=_client_with([
+            _completion(""),
+            _completion("Capital da França"),
+        ]),
+    )
+    assert outcome.title == "Capital da França"
+    assert outcome.model == title_mod._PRIMARY_MODEL
+    assert outcome.attempts[0]["reason"] == TITLE_REASON_EMPTY_RESPONSE
+    assert outcome.attempts[0]["model"] == title_mod._TITLE_MODEL
+
+
+@pytest.mark.asyncio
+async def test_outcome_both_models_empty_records_all_attempts():
+    """Both models empty: provisional stands, every attempt audited."""
+    outcome = await generate_title_outcome(
+        "Oi",
+        "Olá!",
+        client=_client_with(
+            lambda **kwargs: _completion("", finish_reason="length")
+        ),
+    )
+    assert outcome.title is None
+    assert outcome.reason == TITLE_REASON_EMPTY_RESPONSE
+    # title model (initial + escalation) + primary (initial + escalation)
+    assert len(outcome.attempts) == 4
+    assert all(a["finish_reason"] == "length" for a in outcome.attempts)
+    assert all(a["content_chars"] == 0 for a in outcome.attempts)
+
+
+@pytest.mark.asyncio
+async def test_outcome_reasoning_mid_thought_not_salvaged():
+    """Reasoning ending mid-thought is not turned into a title."""
+    outcome = await generate_title_outcome(
+        "Oi",
+        "Olá!",
+        client=_client_with([
+            _completion(
+                "",
+                reasoning="Hmm, qual título devo escolher para isto?",
+            ),
+            _completion(
+                "",
+                reasoning="Ainda decidindo o título:",
+            ),
+        ]),
+    )
+    assert outcome.title is None
+    assert outcome.reason == TITLE_REASON_EMPTY_RESPONSE
+    assert outcome.reasoning_chars > 0
+
+
+@pytest.mark.asyncio
+async def test_outcome_bad_request_retries_without_extra_body():
+    """A 400 rejecting chat_template_kwargs retries plain, same model."""
+    from app.services import title as title_mod
+
+    class FakeBadRequest(Exception):
+        status_code = 400
+
+    fake_client = _client_with([
+        FakeBadRequest("unknown field chat_template_kwargs"),
+        _completion("Capital da França"),
+    ])
+    outcome = await generate_title_outcome(
+        "Qual é a capital da França?",
+        "A capital da França é Paris.",
+        client=fake_client,
+    )
+    assert outcome.title == "Capital da França"
+    assert outcome.model == title_mod._TITLE_MODEL
+    calls = fake_client.chat.completions.create.call_args_list
+    assert len(calls) == 2
+    assert calls[0].kwargs["extra_body"] == title_mod._TITLE_EXTRA_BODY
+    assert "extra_body" not in calls[1].kwargs
+
+
+@pytest.mark.asyncio
+async def test_apply_title_failure_audits_attempts():
+    """Failure audit carries per-attempt diagnostics (issue #99)."""
+    from app.db.models import Conversation
+
+    conv = Conversation(
+        id="conv-99", user_id="user-1", title="Qual é a capital",
+        title_source="provisional", title_model=None,
+    )
+
+    session = AsyncMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = conv
+    session.execute = AsyncMock(return_value=result)
+    session.commit = AsyncMock()
+    session.add = MagicMock()
+    session.rollback = AsyncMock()
+    session.flush = AsyncMock()
+
+    attempts = (
+        {
+            "model": "title-model",
+            "reason": TITLE_REASON_EMPTY_RESPONSE,
+            "finish_reason": "length",
+            "content_chars": 0,
+            "reasoning_chars": 412,
+            "content_source": None,
+            "error_type": None,
+        },
+    )
+    with patch(
+        "app.services.title.generate_title_outcome",
+        AsyncMock(return_value=TitleOutcome(
+            title=None,
+            reason=TITLE_REASON_EMPTY_RESPONSE,
+            model="title-model",
+            finish_reason="length",
+            content_chars=0,
+            reasoning_chars=412,
+            attempts=attempts,
+        )),
+    ):
+        await apply_title_after_first_reply(
+            conversation_id="conv-99",
+            user_id="user-1",
+            user_message="Qual é a capital da França?",
+            assistant_message="A capital da França é Paris.",
+            correlation_id="corr-99",
+            db=session,
+        )
+
+    assert conv.title == "Qual é a capital"
+    assert conv.title_source == "provisional"
+    added = [a[0][0] for a in session.add.call_args_list]
+    titled = [e for e in added if getattr(e, "event_name", None) == "conversation_titled"]
+    assert len(titled) == 1
+    event = titled[0]
+    assert event.status == "failed"
+    assert event.event_metadata["reason"] == TITLE_REASON_EMPTY_RESPONSE
+    assert event.event_metadata["finish_reason"] == "length"
+    assert event.event_metadata["reasoning_chars"] == 412
+    assert event.event_metadata["attempts"][0]["finish_reason"] == "length"
+
+
 # ---------------------------------------------------------------------------
 # generate_llm_title (simple seam)
 # ---------------------------------------------------------------------------

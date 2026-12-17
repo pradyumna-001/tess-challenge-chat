@@ -338,6 +338,34 @@ export default function ChatView() {
                         {new Date(e.created_at).toLocaleString("pt-BR")}
                         {e.error_message ? ` · ${e.error_message}` : ""}
                       </div>
+                      {e.event_name === "conversation_titled" &&
+                        e.event_metadata &&
+                        (() => {
+                          const m = e.event_metadata as Record<string, unknown>;
+                          const attempts = Array.isArray(m.attempts)
+                            ? (m.attempts as Record<string, unknown>[])
+                            : [];
+                          const parts: string[] = [];
+                          if (m.reason) parts.push(`motivo: ${String(m.reason)}`);
+                          if (m.finish_reason)
+                            parts.push(`finish: ${String(m.finish_reason)}`);
+                          if (m.content_source)
+                            parts.push(`fonte: ${String(m.content_source)}`);
+                          if (attempts.length > 0)
+                            parts.push(
+                              `tentativas: ${attempts
+                                .map(
+                                  (a) =>
+                                    `${String(a.model ?? "?")}(${String(a.reason ?? "?")}${a.finish_reason ? `/${String(a.finish_reason)}` : ""})`,
+                                )
+                                .join(", ")}`,
+                            );
+                          return parts.length > 0 ? (
+                            <div style={{ color: "var(--color-muted)" }}>
+                              {parts.join(" · ")}
+                            </div>
+                          ) : null;
+                        })()}
                     </li>
                   ))}
                 </ul>

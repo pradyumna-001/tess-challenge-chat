@@ -51,6 +51,10 @@ class AuditEventOut(BaseModel):
     cost_cents: int | None = None
     latency_ms: int | None = None
     error_message: str | None = None
+    # Structured per-event diagnostics (e.g. title-generation reason,
+    # finish_reason, per-attempt summaries). Without this the audit
+    # panel could show that titling failed but never why (issue #99).
+    event_metadata: dict | None = None
     correlation_id: str
     created_at: datetime
 
@@ -300,6 +304,7 @@ async def get_conversation_audit(
             cost_cents=e.cost_cents,
             latency_ms=e.latency_ms,
             error_message=e.error_message,
+            event_metadata=e.event_metadata,
             correlation_id=e.correlation_id,
             created_at=e.created_at,
         )
