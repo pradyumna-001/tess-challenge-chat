@@ -22,10 +22,10 @@ from app.tools.calculator import CalculatorInput as _CalculatorInput
 from app.tools.calculator import calculate as _calculate_fn
 from app.tools.datetime_now import DatetimeNowInput as _DatetimeInput
 from app.tools.datetime_now import datetime_now as _datetime_fn
-from app.tools.web_search import WebSearchInput as _WebSearchInput
-from app.tools.web_search import web_search as _web_search_fn
 from app.tools.web_scrape import WebScrapeInput as _WebScrapeInput
 from app.tools.web_scrape import web_scrape as _web_scrape_fn
+from app.tools.web_search import WebSearchInput as _WebSearchInput
+from app.tools.web_search import web_search as _web_search_fn
 
 # --- Tool registry (OpenAI function-calling schema) -------------------------
 # M3 Tier 1 + Tier 2 tools. Each schema is the Pydantic input schema rendered
