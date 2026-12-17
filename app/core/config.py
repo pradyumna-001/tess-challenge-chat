@@ -47,5 +47,12 @@ class Settings(BaseSettings):
     # --- Redis ---
     REDIS_URL: str = "redis://localhost:6379/0"
 
+    # --- Credits (ADR 008/013) ---
+    # Spendable remainder is cap_cents + balance_cents (balance starts at
+    # 0 and decreases as credits are spent; see app/services/credits.py).
+    CREDIT_DEFAULT_CAP_CENTS: int = 10000
+    CREDIT_RESERVE_CENTS: int = 5
+    CREDIT_PRICE_CENTS_PER_1K_TOKENS: float = 0.05
+
 
 settings = Settings()

@@ -1,15 +1,226 @@
-"""Eval test for credits/token cap (CLAUDE.md §7, ADR 008, ADR 024).
+"""Eval test for credits/token cap (CLAUDE.md §7, ADR 008/013, issue #13).
 
-Proves: real usage measured; cap blocks/degrades + credit_cap_reached event.
+Proves the #13 acceptance criteria end to end through the chat route:
 
-SKIPPED: Credits not implemented yet (M4).
+- cap blocks new calls when exhausted, BEFORE any provider call
+  (the fake ``llm_stream`` records zero invocations);
+- ``credit_cap_reached`` audit event is emitted on the block;
+- real provider usage is priced and settled in the ledger
+  (reserve → settle, balance reflects the actual charge);
+- settle is idempotent per turn (retry never double-charges);
+- a stream error releases the reserve instead of charging for nothing.
+
+``llm_stream`` is monkeypatched, so no real NVIDIA NIM call is made.
+Conversations are pre-seeded with a prior exchange so the first-exchange
+title scheduler (which would add its own 1-cent ledger entry) stays out
+of these assertions.
 """
 
+import uuid
+
 import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
-pytestmark = pytest.mark.skip(reason="Credits/token cap not implemented yet (M4)")
+import app.api.routes.chat as chat_mod
+from app.core.security import create_access_token, hash_password
+from app.db.models import (
+    AuditEvent,
+    Conversation,
+    CreditAccount,
+    CreditLedgerEntry,
+    Message,
+    User,
+)
+from app.db.session import get_db
+from app.main import app
+from app.services import credits
 
 
-def test_credits_placeholder():
-    """Placeholder for credits eval test."""
-    pass
+class _FakeLLMStream:
+    """Scripted llm_stream replacement recording invocations."""
+
+    def __init__(self, *, tokens_used: int | None = 2000, raises: bool = False):
+        self.calls = 0
+        self.tokens_used = tokens_used
+        self.raises = raises
+
+    async def __call__(self, state, client=None, tools=None):
+        self.calls += 1
+        if self.raises:
+            raise RuntimeError("provider exploded")
+        state["tokens_used"] = self.tokens_used
+        yield "Paris", "Paris", []
+
+
+async def _seed_user_with_history(db_session, *, cap_cents: int):
+    """User + credit account + conversation with one prior exchange."""
+    user = User(
+        email=f"eval-credits-{uuid.uuid4().hex[:8]}@example.com",
+        password_hash=hash_password("x"),
+        is_active=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+    await db_session.refresh(user)
+
+    account = CreditAccount(user_id=str(user.id), balance_cents=0, cap_cents=cap_cents)
+    db_session.add(account)
+
+    conv = Conversation(user_id=str(user.id), title="eval credits")
+    db_session.add(conv)
+    await db_session.flush()
+    db_session.add(Message(conversation_id=str(conv.id), role="user", content="oi"))
+    db_session.add(
+        Message(conversation_id=str(conv.id), role="assistant", content="olá")
+    )
+    await db_session.flush()
+    return user, account, conv
+
+
+async def _post_message(db_session, user, conv):
+    token = create_access_token(str(user.id))
+    transport = ASGITransport(app=app)
+
+    async def _override_get_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                f"/api/chat/{conv.id}/message",
+                json={"content": "Qual é a capital da França?"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+    assert resp.status_code == 200, resp.text
+    return resp.text
+
+
+async def _events(db_session, conv):
+    result = await db_session.execute(
+        select(AuditEvent).where(AuditEvent.conversation_id == str(conv.id))
+    )
+    return result.scalars().all()
+
+
+async def _ledger(db_session, user):
+    result = await db_session.execute(
+        select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == str(user.id))
+    )
+    return result.scalars().all()
+
+
+@pytest.mark.asyncio
+async def test_cap_blocks_before_provider_call(db_session, monkeypatch):
+    """Exhausted cap → SSE error, zero provider calls, cap event audited."""
+    # Reserve is 5 cents; a 3-cent cap can never start a turn.
+    user, account, conv = await _seed_user_with_history(db_session, cap_cents=3)
+    fake = _FakeLLMStream()
+    monkeypatch.setattr(chat_mod, "llm_stream", fake)
+
+    body = await _post_message(db_session, user, conv)
+
+    assert fake.calls == 0, "provider must not be called when the cap blocks"
+    assert "event: error" in body
+    assert "Limite de créditos" in body
+    assert "event: done" not in body
+
+    names = [e.event_name for e in await _events(db_session, conv)]
+    assert "credit_cap_reached" in names
+    assert "credit_reserved" not in names
+
+    await db_session.refresh(account)
+    assert account.balance_cents == 0
+    assert await _ledger(db_session, user) == []
+
+
+@pytest.mark.asyncio
+async def test_reserve_settle_records_real_usage(db_session, monkeypatch):
+    """Sufficient cap → reserve, real usage priced, settle refunds the rest."""
+    user, account, conv = await _seed_user_with_history(db_session, cap_cents=10000)
+    fake = _FakeLLMStream(tokens_used=2000)
+    monkeypatch.setattr(chat_mod, "llm_stream", fake)
+
+    body = await _post_message(db_session, user, conv)
+
+    assert fake.calls == 1
+    assert "event: done" in body
+
+    entries = await _ledger(db_session, user)
+    by_phase = {
+        (e.entry_metadata or {}).get("phase"): e for e in entries
+    }
+    assert by_phase["reserve"].amount_cents == -5
+    # 2000 tokens at 0.05 cents/1k → 1 cent actual; 4 refunded.
+    assert by_phase["settle"].amount_cents == 4
+    assert by_phase["settle"].entry_metadata["actual_cents"] == 1
+    assert by_phase["settle"].entry_metadata["tokens_used"] == 2000
+
+    await db_session.refresh(account)
+    assert account.balance_cents == -1
+
+    events = await _events(db_session, conv)
+    names = [e.event_name for e in events]
+    assert "credit_reserved" in names
+    settled = [e for e in events if e.event_name == "credit_settled"]
+    assert settled and settled[0].tokens_used == 2000
+    assert settled[0].cost_cents == 1
+
+
+@pytest.mark.asyncio
+async def test_settle_retry_never_double_charges(db_session, monkeypatch):
+    """Settling the same turn twice charges once (idempotency key)."""
+    user, account, conv = await _seed_user_with_history(db_session, cap_cents=10000)
+    monkeypatch.setattr(chat_mod, "llm_stream", _FakeLLMStream(tokens_used=2000))
+
+    await _post_message(db_session, user, conv)
+    await db_session.refresh(account)
+    balance_after_turn = account.balance_cents
+
+    entries = await _ledger(db_session, user)
+    settle_entry = [
+        e for e in entries if (e.entry_metadata or {}).get("phase") == "settle"
+    ][0]
+    turn_key = settle_entry.idempotency_key.split(":")[1]
+
+    charged_again = await credits.settle_turn(
+        db_session,
+        user_id=str(user.id),
+        conversation_id=str(conv.id),
+        correlation_id="retry",
+        turn_key=turn_key,
+        tokens_used=2000,
+        model="test-model",
+    )
+
+    assert charged_again == 1
+    await db_session.refresh(account)
+    assert account.balance_cents == balance_after_turn
+    entries_after = await _ledger(db_session, user)
+    assert len(entries_after) == len(entries)
+
+
+@pytest.mark.asyncio
+async def test_stream_error_releases_reserve(db_session, monkeypatch):
+    """Provider failure → reserve fully released, no charge for nothing."""
+    user, account, conv = await _seed_user_with_history(db_session, cap_cents=10000)
+    monkeypatch.setattr(chat_mod, "llm_stream", _FakeLLMStream(raises=True))
+
+    body = await _post_message(db_session, user, conv)
+
+    assert "event: error" in body
+    await db_session.refresh(account)
+    assert account.balance_cents == 0
+
+    entries = await _ledger(db_session, user)
+    by_phase = {(e.entry_metadata or {}).get("phase"): e for e in entries}
+    assert by_phase["reserve"].amount_cents == -5
+    assert by_phase["settle"].amount_cents == 5
+    assert by_phase["settle"].entry_metadata["actual_cents"] == 0
+
+    events = await _events(db_session, conv)
+    settled = [e for e in events if e.event_name == "credit_settled"]
+    assert settled and settled[0].cost_cents == 0
