@@ -22,7 +22,7 @@ import json
 import time
 from typing import Any, AsyncGenerator
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
@@ -41,7 +41,7 @@ from app.db.session import get_db
 from app.graph.checkpointer import build_state
 from app.graph.nodes import TOOLS, llm_stream, tool_execute
 from app.graph.state import AgentState
-from app.services.title import apply_title_after_first_reply, provisional_title
+from app.services.title import provisional_title, schedule_title_after_first_reply
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -98,6 +98,13 @@ async def _ensure_conversation(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="not your conversation"
         )
+    # Pre-created conversations (POST /conversations, the UI flow) arrive
+    # here with title=None. Set the provisional title on the first message
+    # so the list never shows "Conversa sem título" (issue #99). Manual
+    # titles are never touched.
+    if provisional_title and conv.title is None and conv.title_source != "manual":
+        conv.title = provisional_title
+        conv.title_source = "provisional"
     return str(conv.id)
 
 
@@ -210,7 +217,6 @@ async def send_message(
     conversation_id: str,
     body: MessageIn,
     request: Request,
-    background_tasks: BackgroundTasks,
     current_user = Depends(get_current_manager),
     db: AsyncSession = Depends(get_db),
 ):
@@ -221,7 +227,10 @@ async def send_message(
 
     # Provisional title derived from the user message, set immediately so
     # the list never shows "Conversa sem título" (issue #67, M5-15).
-    prov_title = provisional_title(body.content) if is_new else None
+    # Computed for every send: _ensure_conversation applies it only when
+    # the conversation still has no title, which covers conversations
+    # pre-created via POST /conversations (the UI flow, issue #99).
+    prov_title = provisional_title(body.content)
 
     conv_id = await _ensure_conversation(db, user_id, conversation_id, prov_title)
 
@@ -236,6 +245,12 @@ async def send_message(
 
     # Load history and build graph state.
     history = await _load_messages(db, conv_id)
+
+    # First exchange = history holds at most the user message just saved.
+    # This (not conversation_id == "new") is the titling trigger: the UI
+    # pre-creates conversations, so the "new" path never happens in
+    # practice and auto-title never fired (issue #99).
+    is_first_exchange = len(history) <= 1
     state: AgentState = build_state(
         conversation_id=conv_id,
         user_id=user_id,
@@ -352,14 +367,14 @@ async def send_message(
         if full_response and not error:
             await _save_message(db, conv_id, "assistant", full_response)
 
-            # After the FIRST assistant reply of a NEW conversation, schedule
-            # title generation as a background task so it never blocks or
-            # delays the reply. BackgroundTasks (rather than a bare
-            # asyncio.create_task) keeps a strong reference so the job is not
-            # garbage-collected / cancelled mid-execution (issue #67, M5-15).
-            if is_new:
-                background_tasks.add_task(
-                    apply_title_after_first_reply,
+            # After the FIRST assistant reply, schedule title generation so
+            # it never blocks or delays the reply. The scheduler keeps a
+            # strong reference to the task (issue #67, M5-15). Scheduling
+            # via BackgroundTasks from inside this streaming generator was
+            # unreliable: the task was added after the StreamingResponse
+            # had already been returned (issue #99).
+            if is_first_exchange:
+                schedule_title_after_first_reply(
                     conversation_id=conv_id,
                     user_id=user_id,
                     user_message=body.content,
