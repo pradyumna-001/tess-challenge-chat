@@ -326,26 +326,29 @@ async def send_message(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
             ) from exc
 
-    content = body.content.strip()
-    if not content and image is None:
+    # Named message_content, not content: the nested event_stream uses
+    # its own local `content` for tool results, and a same-named outer
+    # variable would be shadowed into an UnboundLocalError there.
+    message_content = body.content.strip()
+    if not message_content and image is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Mensagem vazia. Escreva algo ou anexe uma imagem.",
         )
-    if not content:
-        content = DEFAULT_IMAGE_PROMPT
+    if not message_content:
+        message_content = DEFAULT_IMAGE_PROMPT
 
     # Provisional title derived from the user message, set immediately so
     # the list never shows "Conversa sem título" (issue #67, M5-15).
     # Computed for every send: _ensure_conversation applies it only when
     # the conversation still has no title, which covers conversations
     # pre-created via POST /conversations (the UI flow, issue #99).
-    prov_title = provisional_title(content)
+    prov_title = provisional_title(message_content)
 
     conv_id = await _ensure_conversation(db, user_id, conversation_id, prov_title)
 
     # Persist the user's message before generation (never lost on failure).
-    await _save_message(db, conv_id, "user", content, image=image)
+    await _save_message(db, conv_id, "user", message_content, image=image)
 
     # Audit: new conversation + user message sent.
     if is_new:
@@ -375,7 +378,7 @@ async def send_message(
         messages=history,
         # On vision turns the persisted history already carries the text +
         # image blocks; appending the text again would duplicate it.
-        user_message=None if has_image else content,
+        user_message=None if has_image else message_content,
     )
 
     async def event_stream() -> AsyncGenerator[str, None]:
@@ -553,7 +556,7 @@ async def send_message(
                 schedule_title_after_first_reply(
                     conversation_id=conv_id,
                     user_id=user_id,
-                    user_message=content,
+                    user_message=message_content,
                     assistant_message=full_response,
                     correlation_id=correlation_id or "",
                 )

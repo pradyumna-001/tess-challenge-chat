@@ -48,7 +48,7 @@ class _FakeLLMStream:
         self.tokens_used = tokens_used
         self.raises = raises
 
-    async def __call__(self, state, client=None, tools=None):
+    async def __call__(self, state, client=None, tools=None, model=None, system_prompt=None):
         self.calls += 1
         if self.raises:
             raise RuntimeError("provider exploded")
