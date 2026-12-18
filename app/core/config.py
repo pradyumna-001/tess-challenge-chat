@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     # Vision turns (issue #9) always run on a VLM, even if NVIDIA_MODEL is
     # repointed at a text-only model in production.
     NVIDIA_VISION_MODEL: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    # Vision fallback (issue #10): when the vision model answers a transient
+    # 503 ("content safety screening is temporarily unavailable") before any
+    # token streams, the turn retries once on this model. The default works
+    # without extra setup; set NVIDIA_VISION_FALLBACK_MODEL="" to disable the
+    # fallback (the same-model retry from the #119 mitigation still applies).
+    NVIDIA_VISION_FALLBACK_MODEL: str = "nvidia/nemotron-nano-12b-v2-vl"
     NVIDIA_FALLBACK_MODEL: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
     NVIDIA_TITLE_MODEL: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
 

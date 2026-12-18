@@ -997,6 +997,10 @@ async def send_message(
                     correlation_id=correlation_id or "",
                 )
         state["tokens_used"] = total_tokens or None
+        # Audit records the model that actually served the turn: a vision
+        # turn may have fallen back after a transient 503 (issue #10).
+        served_model = state.get("model_used") or turn_model
+        vision_fallback_used = bool(state.get("vision_fallback_used"))
 
         # Settle the reserve against real provider usage (ADR 013).
         # Idempotent per turn; a settle failure is audited, never hidden,
@@ -1009,7 +1013,7 @@ async def send_message(
                 correlation_id=correlation_id or turn_key,
                 turn_key=turn_key,
                 tokens_used=total_tokens or None,
-                model=turn_model,
+                model=served_model,
                 tool_names=[
                     tr.get("tool_name")
                     for tr in (state.get("tool_results") or [])
@@ -1042,15 +1046,27 @@ async def send_message(
                 error_message=error,
                 tokens_used=total_tokens or None,
                 cost_cents=credits.actual_cost_cents(total_tokens or None),
-                model=turn_model,
+                model=served_model,
                 event_metadata=(
                     {
                         "content_type": image.content_type,
                         "size_bytes": image.size_bytes,
                         "filename": image.filename,
+                        **(
+                            {"vision_fallback_used": True, "primary_model": turn_model}
+                            if vision_fallback_used
+                            else {}
+                        ),
                     }
                     if image is not None
-                    else {"source": "history"}
+                    else {
+                        "source": "history",
+                        **(
+                            {"vision_fallback_used": True, "primary_model": turn_model}
+                            if vision_fallback_used
+                            else {}
+                        ),
+                    }
                 ),
             )
 
@@ -1063,6 +1079,12 @@ async def send_message(
             status_value="failed" if error else "succeeded",
             error_message=error,
             tokens_used=total_tokens or None,
+            model=served_model,
+            event_metadata=(
+                {"vision_fallback_used": True, "primary_model": turn_model}
+                if vision_fallback_used
+                else None
+            ),
         )
         await db.commit()
 
