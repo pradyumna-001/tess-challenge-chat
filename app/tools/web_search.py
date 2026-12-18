@@ -76,6 +76,16 @@ async def web_search(
     ``client`` allows dependency injection in tests (defaults to a module-level
     httpx client with the 15s hard timeout).
     """
+    if not isinstance(query, str) or not query.strip():
+        return WebSearchOutput(
+            results=[],
+            source_url=None,
+            title=None,
+            fetched_at=_now_iso(),
+            error="web_search requires a non-empty query",
+            error_type="tool_invalid_input",
+        )
+    query = query.strip()
     http = client or httpx.AsyncClient(timeout=_TIMEOUT_SECONDS)
     owns_client = client is None
     try:
@@ -128,8 +138,29 @@ async def web_search(
                 error_type="tool_provider_error",
             )
 
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            return WebSearchOutput(
+                results=[],
+                source_url=None,
+                title=None,
+                fetched_at=_now_iso(),
+                error="tavily API returned invalid JSON",
+                error_type="tool_provider_error",
+            )
+        if not isinstance(data, dict):
+            return WebSearchOutput(
+                results=[],
+                source_url=None,
+                title=None,
+                fetched_at=_now_iso(),
+                error="tavily API returned an unexpected payload",
+                error_type="tool_provider_error",
+            )
         raw_results = data.get("results", []) or []
+        if not isinstance(raw_results, list):
+            raw_results = []
         if not raw_results:
             return WebSearchOutput(
                 results=[],
@@ -141,17 +172,38 @@ async def web_search(
             )
 
         results: list[WebSearchResult] = []
+        remaining_chars = _MAX_CONTENT_CHARS
         for item in raw_results[:max_results]:
-            content = (item.get("content") or "")[:_MAX_CONTENT_CHARS]
-            if len(item.get("content") or "") > _MAX_CONTENT_CHARS:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "").strip()
+            if not url:
+                continue
+            raw_content = str(item.get("content") or "")
+            content = raw_content[:remaining_chars]
+            if len(raw_content) > remaining_chars:
                 content += " … [truncated]"
+            remaining_chars = max(0, remaining_chars - len(raw_content))
+            try:
+                score = float(item["score"]) if item.get("score") is not None else None
+            except (TypeError, ValueError):
+                score = None
             results.append(
                 WebSearchResult(
-                    title=item.get("title") or "",
-                    url=item.get("url") or "",
+                    title=str(item.get("title") or url),
+                    url=url,
                     content=content,
-                    score=item.get("score"),
+                    score=score,
                 )
+            )
+        if not results:
+            return WebSearchOutput(
+                results=[],
+                source_url=None,
+                title=None,
+                fetched_at=_now_iso(),
+                error="no citation-grade results returned for query",
+                error_type="tool_no_results",
             )
 
         first = results[0] if results else None
