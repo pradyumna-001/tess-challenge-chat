@@ -108,6 +108,14 @@ export interface Conversation {
 export interface Message {
   role: string;
   content: string;
+  /** Data URL of the image attached to this message (vision, issue #9). */
+  image?: string | null;
+}
+
+/** One image attached to an outgoing chat message (issue #9). */
+export interface ChatImageInput {
+  data_url: string;
+  filename?: string;
 }
 
 export interface ConversationCreated {
@@ -306,11 +314,11 @@ export async function createConversation(title?: string): Promise<ConversationCr
 export async function* streamChat(
   conversationId: string,
   content: string,
-  { signal }: { signal?: AbortSignal } = {}
+  { signal, image }: { signal?: AbortSignal; image?: ChatImageInput } = {}
 ): AsyncGenerator<SSEEvent> {
   const response = await apiClient(`/api/chat/${conversationId}/message`, {
     method: "POST",
-    body: jsonBody({ content }),
+    body: jsonBody(image ? { content, image } : { content }),
     signal,
   });
 
