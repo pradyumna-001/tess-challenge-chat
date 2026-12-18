@@ -313,40 +313,31 @@ describe("ChatView", () => {
 });
 
 describe("ChatView audit panel", () => {
-  it("opens the audit panel and lists events with totals", async () => {
+  it("opens the audit panel and totals only settled credits", async () => {
+    // Realistic event shapes: credit_reserved carries the pre-turn
+    // estimate (not spent), message_completed repeats the settled token
+    // count, and title generation settles its own small cost. The total
+    // must count settled tokens/cost once (issue #24 stranger test).
+    const base = {
+      status: "succeeded",
+      tool_name: null,
+      model: null,
+      latency_ms: null,
+      error_message: null,
+      correlation_id: "corr-1",
+    };
     vi.mocked(fetchAudit).mockResolvedValue([
-      {
-        id: "e1",
-        event_name: "message_sent",
-        status: "succeeded",
-        tool_name: null,
-        model: null,
-        tokens_used: null,
-        cost_cents: null,
-        latency_ms: null,
-        error_message: null,
-        correlation_id: "corr-1",
-        created_at: "2026-12-16T13:00:00Z",
-      },
-      {
-        id: "e2",
-        event_name: "message_completed",
-        status: "succeeded",
-        tool_name: null,
-        model: "nvidia/nemotron",
-        tokens_used: 42,
-        cost_cents: 3,
-        latency_ms: 900,
-        error_message: null,
-        correlation_id: "corr-1",
-        created_at: "2026-12-16T13:00:01Z",
-      },
+      { ...base, id: "e1", event_name: "message_sent", tokens_used: null, cost_cents: null, created_at: "2026-12-16T13:00:00Z" },
+      { ...base, id: "e2", event_name: "credit_reserved", tokens_used: null, cost_cents: 5, created_at: "2026-12-16T13:00:00Z" },
+      { ...base, id: "e3", event_name: "credit_settled", model: "nvidia/nemotron", tokens_used: 42, cost_cents: 3, latency_ms: 900, created_at: "2026-12-16T13:00:01Z" },
+      { ...base, id: "e4", event_name: "message_completed", model: "nvidia/nemotron", tokens_used: 42, cost_cents: null, latency_ms: 900, created_at: "2026-12-16T13:00:01Z" },
+      { ...base, id: "e5", event_name: "credit_settled", model: "nvidia/nemotron", tokens_used: 10, cost_cents: 1, created_at: "2026-12-16T13:00:01Z" },
     ]);
     const user = userEvent.setup();
     renderChatView();
     await user.click(await screen.findByRole("button", { name: /ver auditoria/i }));
     expect(await screen.findByText("message_completed")).toBeInTheDocument();
-    expect(screen.getByText(/Total: 42 tokens/)).toBeInTheDocument();
+    expect(screen.getByText(/Total: 52 tokens · 4¢/)).toBeInTheDocument();
   });
 
   it("shows a legible error with retry when the audit fetch fails", async () => {

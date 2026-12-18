@@ -78,7 +78,7 @@ export default function Login() {
               required
               autoComplete="current-password"
               className="form-input"
-              placeholder="••••••••"
+              placeholder="Sua senha"
             />
           </div>
 

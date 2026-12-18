@@ -233,6 +233,21 @@ describe("Register", () => {
     expect(vi.mocked(apiClient)).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the password rule up front with legible placeholders", () => {
+    renderRegister();
+    expect(
+      screen.getByText(/qualquer senha serve — máximo de 72 bytes/i)
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Senha")).toHaveAttribute(
+      "placeholder",
+      "Crie uma senha"
+    );
+    expect(screen.getByLabelText("Confirmar senha")).toHaveAttribute(
+      "placeholder",
+      "Repita a senha"
+    );
+  });
+
   it("links back to the login page", () => {
     renderRegister();
     expect(screen.getByRole("link", { name: /entrar/i })).toHaveAttribute(

@@ -229,16 +229,21 @@ export default function Register() {
               required
               autoComplete="new-password"
               className={`form-input${fieldErrors.password ? " form-input--invalid" : ""}`}
-              placeholder="••••••••"
+              placeholder="Crie uma senha"
               value={password}
               disabled={loading}
               aria-invalid={fieldErrors.password ? true : undefined}
-              aria-describedby={fieldErrors.password ? "senha-error" : undefined}
+              aria-describedby={fieldErrors.password ? "senha-error" : "senha-hint"}
               onChange={(event) => {
                 setPassword(event.target.value);
                 clearFieldError("password");
               }}
             />
+            {!fieldErrors.password && (
+              <p id="senha-hint" className="form-hint">
+                Qualquer senha serve — máximo de 72 bytes (cerca de 72 caracteres).
+              </p>
+            )}
             {fieldErrors.password && (
               <p id="senha-error" className="form-error">{fieldErrors.password}</p>
             )}
@@ -253,7 +258,7 @@ export default function Register() {
               required
               autoComplete="new-password"
               className={`form-input${fieldErrors.confirm ? " form-input--invalid" : ""}`}
-              placeholder="••••••••"
+              placeholder="Repita a senha"
               value={confirm}
               disabled={loading}
               aria-invalid={fieldErrors.confirm ? true : undefined}
