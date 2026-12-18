@@ -769,6 +769,29 @@
   margin-top: var(--space-6);
 }
 
+.login-card__switch {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+  text-align: center;
+  margin-top: var(--space-4);
+}
+
+.login-card__switch a,
+.alert a {
+  color: var(--color-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.form-error {
+  font-size: var(--text-sm);
+  color: var(--color-error);
+  margin-top: var(--space-1);
+}
+
+.form-input--invalid {
+  border-color: var(--color-error);
+}
+
 /* ============================================================================
    16. UTILITIES
    ============================================================================ */

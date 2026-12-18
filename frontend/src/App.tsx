@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getToken } from "./api/client";
 import Login from "./pages/Login";
+import Register from "./pages/Register";
 import ChatList from "./pages/ChatList";
 import ChatView from "./pages/ChatView";
 import ProtectedRoute from "./routes/ProtectedRoute";
@@ -27,6 +28,7 @@ function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
           <Route
             path="/"
             element={
