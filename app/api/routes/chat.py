@@ -66,7 +66,9 @@ class ImageIn(BaseModel):
 
 
 class MessageIn(BaseModel):
-    content: str = ""
+    # content stays a required field (it may be "" for an image-only
+    # message; the route rejects empty text with no image).
+    content: str
     image: ImageIn | None = None
 
 
