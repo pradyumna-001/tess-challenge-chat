@@ -221,6 +221,7 @@ export async function* parseSSEStream(
           const atFrameBoundary =
             currentEvent !== "token" ||
             nextLine.startsWith("event:") ||
+            nextLine.startsWith(":") ||
             (nextLine !== "" && "event:".startsWith(nextLine));
           if (atFrameBoundary) {
             const frame = flushFrame();
@@ -253,6 +254,16 @@ export async function* parseSSEStream(
           // its continuation lines must still attach.
           currentData = hasData ? currentData + "\n" + part : part;
           hasData = true;
+        } else if (line.startsWith(":")) {
+          // SSE comment line (server heartbeat, issue #10): never part
+          // of a frame. It only arrives between frames, so a pending
+          // blank line was a real frame boundary — flush it, then
+          // ignore the comment instead of letting it fall into the
+          // raw-token continuation branch below and pollute a delta.
+          if (blankPending) {
+            const frame = flushFrame();
+            if (frame) yield frame;
+          }
         } else if (currentEvent === "token" && hasData) {
           blankPending = false;
           // Continuation line of a raw token delta: the delta itself
@@ -280,6 +291,8 @@ export async function* parseSSEStream(
       if (line === "") {
         const frame = flushFrame();
         if (frame) yield frame;
+      } else if (line.startsWith(":")) {
+        // SSE comment line (server heartbeat, issue #10): ignore.
       } else if (line.startsWith("event:")) {
         currentEvent = line.slice(6).trim();
       } else if (line.startsWith("data:")) {

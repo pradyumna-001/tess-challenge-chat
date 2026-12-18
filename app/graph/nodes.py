@@ -13,9 +13,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
+from contextlib import suppress
 from typing import Any, AsyncGenerator, Tuple
 
-from openai import AsyncOpenAI
+import httpx
+from openai import APIConnectionError, AsyncOpenAI
 from pydantic import ValidationError
 
 from app.core.config import settings
@@ -78,9 +80,17 @@ _TOOL_NAME_TO_FN: dict[str, Any] = {
     "datetime_now": _datetime_fn,
 }
 
+# Bounded transport (issue #10): the SDK defaults (600s timeout, 2
+# internal retries) let a hung vision call block for ~10 minutes without
+# raising, so the retry/fallback in llm_stream never triggered and the
+# SSE stream died at the proxy with no completion audit. Retry policy
+# lives in llm_stream (one bounded retry / vision fallback); the client
+# only bounds each HTTP operation.
 _client = AsyncOpenAI(
     api_key=settings.NVIDIA_API_KEY,
     base_url=settings.NVIDIA_BASE_URL,
+    timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0),
+    max_retries=0,
 )
 
 _MODEL = settings.NVIDIA_MODEL
@@ -157,13 +167,39 @@ DOCUMENT_VISION_SYSTEM_PROMPT = (
 _TRANSIENT_RETRY_DELAY_SECONDS = 2.0
 _VISION_FALLBACK_MODEL = settings.NVIDIA_VISION_FALLBACK_MODEL
 
+# Per-attempt time budgets (issue #10). A hung attempt must raise
+# ProviderTimeoutError quickly enough for the retry/fallback above to
+# trigger; without these bounds the 18/12/2026 scanned-PDF re-proofs
+# sat on "Digitando…" for ~4–5 minutes until the proxy dropped the
+# stream, with no fallback and no completion audit.
+_FIRST_TOKEN_TIMEOUT_SECONDS = settings.LLM_FIRST_TOKEN_TIMEOUT_SECONDS
+_RETRY_FIRST_TOKEN_TIMEOUT_SECONDS = settings.LLM_RETRY_FIRST_TOKEN_TIMEOUT_SECONDS
+_STREAM_STALL_TIMEOUT_SECONDS = settings.LLM_STREAM_STALL_TIMEOUT_SECONDS
+_ATTEMPT_TIMEOUT_SECONDS = settings.LLM_ATTEMPT_TIMEOUT_SECONDS
+
+
+class ProviderTimeoutError(Exception):
+    """A provider attempt exceeded its time budget (issue #10).
+
+    Treated as a transient failure: before the first token it triggers
+    the one bounded retry (vision fallback model / same-model retry);
+    after tokens streamed it surfaces legibly instead of hanging.
+    """
+
 
 def _is_transient_provider_error(exc: Exception) -> bool:
-    if getattr(exc, "status_code", None) == 503:
+    if isinstance(
+        exc, (ProviderTimeoutError, asyncio.TimeoutError, APIConnectionError)
+    ):
+        return True
+    # 429 joins 503: with SDK-internal retries disabled (issue #10),
+    # the one bounded retry here is what absorbs a rate-limit blip.
+    if getattr(exc, "status_code", None) in (429, 503):
         return True
     text = str(exc).lower()
     return (
         "503" in text
+        or "429" in text
         or "content safety screening" in text
         or "temporarily unavailable" in text
     )
@@ -208,37 +244,116 @@ async def _stream_completion(
     completion = await client.chat.completions.create(**create_kwargs)
     # Accumulate tool_call deltas across chunks (indexed by tool_call index).
     _tool_calls: dict[int, dict[str, Any]] = {}
-    async for chunk in completion:
-        usage = chunk.usage
-        total_tokens = usage.total_tokens if usage is not None else None
-        if not chunk.choices:
-            if total_tokens is not None:
-                yield None, total_tokens, None
-            continue
+    try:
+        async for chunk in completion:
+            usage = chunk.usage
+            total_tokens = usage.total_tokens if usage is not None else None
+            if not chunk.choices:
+                if total_tokens is not None:
+                    yield None, total_tokens, None
+                continue
 
-        choice = chunk.choices[0]
-        delta = choice.delta
+            choice = chunk.choices[0]
+            delta = choice.delta
 
-        text_delta = delta.content or ""
-        tool_call_deltas = None
-        if getattr(delta, "tool_calls", None):
-            for tc in delta.tool_calls:
-                idx = tc.index
-                entry = _tool_calls.setdefault(
-                    idx,
-                    {"id": tc.id, "type": "function", "function": {"name": "", "arguments": ""}},
+            text_delta = delta.content or ""
+            tool_call_deltas = None
+            if getattr(delta, "tool_calls", None):
+                for tc in delta.tool_calls:
+                    idx = tc.index
+                    entry = _tool_calls.setdefault(
+                        idx,
+                        {"id": tc.id, "type": "function", "function": {"name": "", "arguments": ""}},
+                    )
+                    if tc.id:
+                        entry["id"] = tc.id
+                    if tc.function:
+                        if tc.function.name:
+                            entry["function"]["name"] = tc.function.name
+                        if tc.function.arguments is not None:
+                            entry["function"]["arguments"] += tc.function.arguments
+                tool_call_deltas = list(_tool_calls.values())
+
+            if text_delta or total_tokens is not None or tool_call_deltas:
+                yield text_delta or None, total_tokens, tool_call_deltas
+    finally:
+        # Release the provider connection on every exit path —
+        # deadline, provider error, or client disconnect (issue #10).
+        # Test fakes are plain async generators without close().
+        close = getattr(completion, "close", None)
+        if close is not None:
+            with suppress(Exception):
+                await close()
+
+
+async def _bounded_stream(
+    stream: AsyncGenerator[
+        Tuple[str | None, int | None, list[dict[str, Any]] | None], None
+    ],
+    *,
+    first_token_timeout: float,
+    stall_timeout: float,
+    attempt_timeout: float,
+    model: str,
+) -> AsyncGenerator[Tuple[str | None, int | None, list[dict[str, Any]] | None], None]:
+    """Yield stream items under per-attempt deadlines (issue #10).
+
+    Three bounds: time to the first content-bearing item (text delta or
+    tool-call delta), the gap between items once content flows, and the
+    whole attempt. Exceeding any bound raises ``ProviderTimeoutError``
+    so the retry/fallback logic sees a transient failure instead of
+    hanging until the transport or the proxy gives up minutes later.
+    A usage-only item does not count as content: a model that stays
+    silent and only reports usage at the end is still bounded by the
+    first-token deadline.
+    """
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    first_deadline = started + first_token_timeout
+    attempt_deadline = started + attempt_timeout
+    seen_content = False
+    iterator = stream.__aiter__()
+    try:
+        while True:
+            now = loop.time()
+            if seen_content:
+                phase_deadline = now + stall_timeout
+                budget, phase = stall_timeout, "waiting for the next chunk"
+            else:
+                phase_deadline = first_deadline
+                budget, phase = first_token_timeout, "waiting for the first token"
+            if attempt_deadline <= phase_deadline:
+                deadline = attempt_deadline
+                budget, phase = attempt_timeout, "completing the attempt"
+            else:
+                deadline = phase_deadline
+            remaining = deadline - now
+            if remaining <= 0:
+                raise ProviderTimeoutError(
+                    f"provider timed out after {budget:g}s {phase} (model {model})"
                 )
-                if tc.id:
-                    entry["id"] = tc.id
-                if tc.function:
-                    if tc.function.name:
-                        entry["function"]["name"] = tc.function.name
-                    if tc.function.arguments is not None:
-                        entry["function"]["arguments"] += tc.function.arguments
-            tool_call_deltas = list(_tool_calls.values())
-
-        if text_delta or total_tokens is not None or tool_call_deltas:
-            yield text_delta or None, total_tokens, tool_call_deltas
+            try:
+                item = await asyncio.wait_for(
+                    iterator.__anext__(), timeout=remaining
+                )
+            except StopAsyncIteration:
+                return
+            except asyncio.TimeoutError:
+                raise ProviderTimeoutError(
+                    f"provider timed out after {budget:g}s {phase} (model {model})"
+                ) from None
+            delta, _tokens, tool_deltas = item
+            if delta is not None or tool_deltas is not None:
+                seen_content = True
+            yield item
+    finally:
+        # Close the provider stream even when a deadline or a client
+        # disconnect cut the attempt short; shield so the close still
+        # completes while this generator is being cancelled. Close
+        # failures must not mask the turn outcome.
+        aclose_task = asyncio.ensure_future(stream.aclose())
+        with suppress(Exception):
+            await asyncio.shield(aclose_task)
 
 
 async def llm_stream(
@@ -304,9 +419,25 @@ async def llm_stream(
             attempt_model = fallback_model
             state["vision_fallback_used"] = True
         try:
-            async for delta, tokens_used, tool_call_deltas in _stream_completion(
-                messages, openai_client, tools=tools, model=attempt_model
-            ):
+            # Bound the attempt (issue #10): a hang raises
+            # ProviderTimeoutError, which the retry below treats as
+            # transient exactly like the 503 path — vision turns fall
+            # back, text turns retry the same model — but only before
+            # the first token; a partial stream is never replayed.
+            bounded = _bounded_stream(
+                _stream_completion(
+                    messages, openai_client, tools=tools, model=attempt_model
+                ),
+                first_token_timeout=(
+                    _FIRST_TOKEN_TIMEOUT_SECONDS
+                    if attempt == 0
+                    else _RETRY_FIRST_TOKEN_TIMEOUT_SECONDS
+                ),
+                stall_timeout=_STREAM_STALL_TIMEOUT_SECONDS,
+                attempt_timeout=_ATTEMPT_TIMEOUT_SECONDS,
+                model=attempt_model,
+            )
+            async for delta, tokens_used, tool_call_deltas in bounded:
                 if tokens_used is not None:
                     state["tokens_used"] = tokens_used
                 if delta is None and tool_call_deltas is None:

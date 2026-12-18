@@ -216,6 +216,46 @@ describe("streamChat", () => {
     });
   });
 
+  it("ignores SSE heartbeat comments between frames (issue #10)", async () => {
+    const frames =
+      ": keepalive\n\n" +
+      "event: token\ndata: Olá\n\n" +
+      ": keepalive\n\n" +
+      ": keepalive\n\n" +
+      "event: token\ndata: mundo\n\n" +
+      ": keepalive\n\n" +
+      "event: done\ndata: {\"latency_ms\": 900}\n\n";
+    mockFetch(sseResponse([frames]));
+
+    const events: SSEEvent[] = [];
+    for await (const event of streamChat("conv-1", "oi")) {
+      events.push(event);
+    }
+
+    expect(events.map((e) => e.type)).toEqual(["token", "token", "done"]);
+    expect(events[0].data).toBe("Olá");
+    expect(events[1].data).toBe("mundo");
+  });
+
+  it("heartbeat after a token delta with a blank line does not pollute it", async () => {
+    // A raw delta containing "\n\n" leaves the parser holding a pending
+    // blank line; the heartbeat that follows proves the blank was the
+    // frame boundary and must not be appended to the delta text.
+    const frames =
+      "event: token\ndata: linha1\n\nlinha2\n\n" +
+      ": keepalive\n\n" +
+      "event: done\ndata: {\"latency_ms\": 5}\n\n";
+    mockFetch(sseResponse([frames]));
+
+    const events: SSEEvent[] = [];
+    for await (const event of streamChat("conv-1", "oi")) {
+      events.push(event);
+    }
+
+    expect(events.map((e) => e.type)).toEqual(["token", "done"]);
+    expect(events[0].data).toBe("linha1\n\nlinha2");
+  });
+
   it("yields an error frame when the stream contains one", async () => {
     const frames = "event: error\ndata: {\"message\": \"timeout\"}\n\n";
     mockFetch(sseResponse([frames]));
