@@ -24,6 +24,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 import app.api.routes.chat as chat_mod
+from app.core.config import settings
 from app.core.security import create_access_token, hash_password
 from app.db.models import (
     AuditEvent,
@@ -308,3 +309,46 @@ async def test_replayed_correlation_id_does_not_reuse_turn_charge(
     ]
     assert len(settles) == 2
     assert len({e.idempotency_key for e in settles}) == 2
+
+
+@pytest.mark.asyncio
+async def test_first_reserve_creates_credit_account_lazily(db_session):
+    """A self-registered user (#48) has no account until first use.
+
+    Registration creates only the User row; the first billable action
+    (a chat turn reserve) must create the credit account with the
+    default cap instead of failing, and later turns reuse that row.
+    """
+    user = User(
+        email=f"eval-lazy-{uuid.uuid4().hex[:8]}@example.com",
+        password_hash=hash_password("x"),
+        is_active=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+    conv = Conversation(user_id=str(user.id), title="eval lazy credits")
+    db_session.add(conv)
+    await db_session.flush()
+
+    before = await db_session.execute(
+        select(CreditAccount).where(CreditAccount.user_id == str(user.id))
+    )
+    assert before.scalar_one_or_none() is None
+
+    result = await credits.reserve_for_turn(
+        db_session,
+        user_id=str(user.id),
+        conversation_id=str(conv.id),
+        correlation_id="lazy-credits",
+        turn_key=f"lazy-{uuid.uuid4().hex}",
+    )
+    assert result.ok
+
+    accounts = (
+        await db_session.execute(
+            select(CreditAccount).where(CreditAccount.user_id == str(user.id))
+        )
+    ).scalars().all()
+    assert len(accounts) == 1
+    assert accounts[0].cap_cents == settings.CREDIT_DEFAULT_CAP_CENTS
+    assert accounts[0].balance_cents == -settings.CREDIT_RESERVE_CENTS
