@@ -277,31 +277,3 @@ def override_current_user(test_user):
         yield test_user
     finally:
         app.dependency_overrides.pop(get_current_manager, None)
-
-
-# TEMPORARY CI DIAGNOSTIC (issue #9): Actions logs need sign-in, annotations
-# do not. Emit one ::error:: annotation per failed test so the failing
-# nodeids are visible signed-out. Reverted before merge.
-_DIAG_FAILURES = []
-
-
-def pytest_runtest_logreport(report):
-    if report.failed:
-        _DIAG_FAILURES.append(report)
-
-
-def pytest_collectreport(report):
-    if report.failed:
-        _DIAG_FAILURES.append(report)
-
-
-def pytest_terminal_summary(terminalreporter, exitstatus, config):
-    for report in _DIAG_FAILURES:
-        try:
-            lines = str(report.longrepr).splitlines()
-            detail = " | ".join(lines[-3:])[:500]
-        except Exception:
-            detail = ""
-        terminalreporter.write_line(
-            f"::error::FAILED {report.nodeid} :: {detail}"
-        )
