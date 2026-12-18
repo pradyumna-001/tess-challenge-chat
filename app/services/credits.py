@@ -24,6 +24,7 @@ import math
 from dataclasses import dataclass
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -62,7 +63,14 @@ def actual_cost_cents(tokens_used: int | None) -> int | None:
 async def _get_account(
     db: AsyncSession, user_id: str, *, for_update: bool = False
 ) -> CreditAccount:
-    """Fetch the user's credit account, creating it lazily on first use."""
+    """Fetch the user's credit account, creating it lazily on first use.
+
+    Self-registered users (issue #48) have no account until their first
+    billable action; creating it here is what lets a brand-new user chat
+    without a pre-seeded account. The insert is race-safe: if a
+    concurrent first turn created the account first (unique ``user_id``),
+    roll back and refetch instead of failing the turn.
+    """
     stmt = select(CreditAccount).where(CreditAccount.user_id == user_id)
     if for_update:
         stmt = stmt.with_for_update()
@@ -75,7 +83,12 @@ async def _get_account(
             cap_cents=settings.CREDIT_DEFAULT_CAP_CENTS,
         )
         db.add(account)
-        await db.flush()
+        try:
+            await db.flush()
+        except IntegrityError:
+            await db.rollback()
+            result = await db.execute(stmt)
+            account = result.scalar_one()
     return account
 
 
