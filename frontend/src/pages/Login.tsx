@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { apiClient, setToken, jsonBody } from "../api/client";
 import logoMark from "../assets/logo-mark.svg";
 
@@ -86,6 +86,10 @@ export default function Login() {
             {loading ? "Entrando…" : "Entrar"}
           </button>
         </form>
+
+        <p className="login-card__switch">
+          Não tem conta? <Link to="/register">Criar conta</Link>
+        </p>
 
         <p className="login-card__note">
           Token é armazenado apenas na sessão da aba (sessionStorage).

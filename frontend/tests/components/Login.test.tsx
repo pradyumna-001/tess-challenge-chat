@@ -2,11 +2,13 @@
  * Component tests for `Login` (`src/pages/Login.tsx`).
  *
  * `apiClient`, `setToken` and `react-router-dom`'s `useNavigate` are mocked,
- * so no network or real navigation happens.
+ * so no network or real navigation happens. Renders are wrapped in
+ * `MemoryRouter` because the page links to `/register` (issue #113).
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import Login from "../../src/pages/Login";
 import { apiClient, setToken } from "../../src/api/client";
 
@@ -37,6 +39,14 @@ afterEach(() => {
   sessionStorage.removeItem("trilha_token");
 });
 
+function renderLogin() {
+  return render(
+    <MemoryRouter>
+      <Login />
+    </MemoryRouter>
+  );
+}
+
 describe("Login", () => {
   it("stores the token and navigates to the conversation list on successful login", async () => {
     vi.mocked(apiClient).mockResolvedValueOnce(
@@ -45,7 +55,7 @@ describe("Login", () => {
       })
     );
 
-    render(<Login />);
+    renderLogin();
 
     fireEvent.change(screen.getByLabelText(/e-mail/i), {
       target: { value: "a@b.com" },
@@ -70,7 +80,7 @@ describe("Login", () => {
   it("shows an error when credentials are invalid (401)", async () => {
     vi.mocked(apiClient).mockResolvedValueOnce(new Response(null, { status: 401 }));
 
-    render(<Login />);
+    renderLogin();
 
     fireEvent.change(screen.getByLabelText(/e-mail/i), {
       target: { value: "a@b.com" },
@@ -92,7 +102,7 @@ describe("Login", () => {
   it("shows a connection error when the API call fails", async () => {
     vi.mocked(apiClient).mockRejectedValueOnce(new Error("network down"));
 
-    render(<Login />);
+    renderLogin();
 
     fireEvent.change(screen.getByLabelText(/e-mail/i), {
       target: { value: "a@b.com" },
@@ -107,5 +117,14 @@ describe("Login", () => {
     });
 
     expect(screen.getByText(/não foi possível conectar/i)).toBeInTheDocument();
+  });
+
+  it("offers a path to account creation (issue #113)", () => {
+    renderLogin();
+
+    expect(screen.getByRole("link", { name: /criar conta/i })).toHaveAttribute(
+      "href",
+      "/register"
+    );
   });
 });
