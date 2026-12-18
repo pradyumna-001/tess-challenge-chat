@@ -998,9 +998,15 @@ async def send_message(
                 )
         state["tokens_used"] = total_tokens or None
         # Audit records the model that actually served the turn: a vision
-        # turn may have fallen back after a transient 503 (issue #10).
-        served_model = state.get("model_used") or turn_model
+        # turn may have fallen back after a transient 503 (issue #10). The
+        # fallback flag wins over model_used because a later tool-synthesis
+        # pass on the primary model must not erase the fallback from audit.
         vision_fallback_used = bool(state.get("vision_fallback_used"))
+        served_model = (
+            settings.NVIDIA_VISION_FALLBACK_MODEL
+            if vision_fallback_used
+            else (state.get("model_used") or turn_model)
+        )
 
         # Settle the reserve against real provider usage (ADR 013).
         # Idempotent per turn; a settle failure is audited, never hidden,
