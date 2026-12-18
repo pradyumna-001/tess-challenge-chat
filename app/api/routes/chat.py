@@ -316,6 +316,7 @@ async def _load_messages(
             messages.append({"role": m.role, "content": text})
     return messages
 
+
 async def _persist_document(
     db: AsyncSession, conversation_id: str, user_id: str, ingested: IngestedPdf
 ) -> Document:

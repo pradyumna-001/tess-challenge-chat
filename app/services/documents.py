@@ -21,6 +21,7 @@ import base64
 import binascii
 import re
 import unicodedata
+from contextlib import suppress
 from dataclasses import dataclass, field
 
 MAX_PDF_BYTES = 10 * 1024 * 1024
@@ -319,10 +320,8 @@ def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf
             truncated=truncated,
         )
     finally:
-        try:
+        with suppress(Exception):
             document.close()
-        except Exception:
-            pass
 
 
 def ingest_pdf_data_url(data_url: str, filename: str | None = None) -> IngestedPdf:
