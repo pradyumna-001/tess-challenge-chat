@@ -4,7 +4,9 @@ NVIDIA NIM intermittently fails vision turns with 503 "content safety
 screening is temporarily unavailable" before any token streams. llm_stream
 retries once in that case (nothing yielded yet): vision turns retry on the
 fallback vision model, other turns retry the same model. Other errors, and
-errors after a partial stream, surface immediately.
+errors after a partial stream, surface immediately. A fallback failure
+(including a 410 from a reserve model past end of life) surfaces chained
+to the original 503.
 """
 
 from types import SimpleNamespace
@@ -205,3 +207,40 @@ async def test_text_turn_503_retries_same_model_not_fallback(_vision_fallback):
     assert create.call_args_list[1].kwargs["model"] == "text-model"
     assert state["model_used"] == "text-model"
     assert not state.get("vision_fallback_used")
+
+
+def test_default_vision_fallback_model_is_verified_reserve():
+    """The shipped default must be a living, different-family VLM.
+
+    The previous default (nvidia/nemotron-nano-12b-v2-vl) reached end of
+    life on 2026-08-26 and answers 410 Gone, which the 18/12/2026 live
+    re-proof exposed. z-ai/glm-5.3-flash was verified as a live free
+    endpoint (Multimodal / Image-to-Text) on build.nvidia.com on
+    2026-12-18.
+    """
+    from app.core.config import Settings
+
+    default = Settings.model_fields["NVIDIA_VISION_FALLBACK_MODEL"].default
+    vision_default = Settings.model_fields["NVIDIA_VISION_MODEL"].default
+
+    assert default == "z-ai/glm-5.3-flash"
+    assert default != vision_default
+
+
+@pytest.mark.asyncio
+async def test_vision_fallback_model_gone_surfaces_chained(_vision_fallback):
+    gone = Exception(
+        "Error code: 410 - {'error': {'message': \"The model "
+        "'fallback-vision-model' has reached its end of life\"}}"
+    )
+    client, create = _fake_client([_TRANSIENT_503, gone])
+    state = _vision_state()
+
+    with pytest.raises(Exception, match="410") as excinfo:
+        async for _ in llm_stream(state, client=client, model=_PRIMARY_VISION):
+            pass
+
+    assert create.await_count == 2
+    assert create.call_args_list[1].kwargs["model"] == _FALLBACK_VISION
+    # The 410 surfaces legibly, chained to the original 503.
+    assert excinfo.value.__cause__ is _TRANSIENT_503

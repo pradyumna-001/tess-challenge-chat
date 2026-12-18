@@ -43,10 +43,15 @@ class Settings(BaseSettings):
     NVIDIA_VISION_MODEL: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
     # Vision fallback (issue #10): when the vision model answers a transient
     # 503 ("content safety screening is temporarily unavailable") before any
-    # token streams, the turn retries once on this model. The default works
-    # without extra setup; set NVIDIA_VISION_FALLBACK_MODEL="" to disable the
-    # fallback (the same-model retry from the #119 mitigation still applies).
-    NVIDIA_VISION_FALLBACK_MODEL: str = "nvidia/nemotron-nano-12b-v2-vl"
+    # token streams, the turn retries once on this model. The default is a
+    # different-family VLM (Z.ai GLM) so the retry leaves the primary
+    # model's serving path, where the screening outage sits; verified as a
+    # live free endpoint (Multimodal / Image-to-Text) on build.nvidia.com
+    # on 2026-12-18. The previous default, nvidia/nemotron-nano-12b-v2-vl,
+    # reached end of life on 2026-08-26 and answers 410 Gone. Set
+    # NVIDIA_VISION_FALLBACK_MODEL="" to disable the fallback (the
+    # same-model retry from the #119 mitigation still applies).
+    NVIDIA_VISION_FALLBACK_MODEL: str = "z-ai/glm-5.3-flash"
     NVIDIA_FALLBACK_MODEL: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
     NVIDIA_TITLE_MODEL: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
 
