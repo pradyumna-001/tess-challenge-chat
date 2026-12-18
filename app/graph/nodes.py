@@ -148,8 +148,12 @@ DOCUMENT_VISION_SYSTEM_PROMPT = (
 # instead of a failed message; a second failure surfaces legibly as before.
 # The same-model retry alone did not clear the scanned-PDF proof (six 503s on
 # 18/12/2026), so vision turns retry on a fallback vision model instead: the
-# screening outage is tied to the primary model's serving path, and a smaller
-# VLM can still read the page. Non-vision turns keep the same-model retry.
+# screening outage is tied to the primary model's serving path, and a
+# different-family VLM can still read the page. Non-vision turns keep the
+# same-model retry. If the fallback itself fails (e.g. a 410 from a reserve
+# model that reached end of life, as nvidia/nemotron-nano-12b-v2-vl did on
+# 2026-08-26), the error surfaces chained to the original 503 below, so the
+# failure stays legible instead of masking the primary outage.
 _TRANSIENT_RETRY_DELAY_SECONDS = 2.0
 _VISION_FALLBACK_MODEL = settings.NVIDIA_VISION_FALLBACK_MODEL
 
