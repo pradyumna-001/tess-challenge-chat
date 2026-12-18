@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { apiClient, setToken, jsonBody } from "../api/client";
 import logoMark from "../assets/logo-mark.svg";
@@ -91,6 +91,9 @@ export default function Register() {
   const [emailTaken, setEmailTaken] = useState(false);
   const [accountCreated, setAccountCreated] = useState(false);
   const [loading, setLoading] = useState(false);
+  // Ref guard (not just the `loading` state) so a second submit fired
+  // before React re-renders cannot slip a duplicate register call through.
+  const submittingRef = useRef(false);
 
   function clearFieldError(field: keyof RegisterFieldErrors) {
     setFieldErrors((prev) => ({ ...prev, [field]: undefined }));
@@ -98,7 +101,7 @@ export default function Register() {
 
   async function handleRegister(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (loading) return;
+    if (submittingRef.current) return;
 
     const errors = validateRegisterForm(email, password, confirm);
     setFieldErrors(errors);
@@ -108,6 +111,7 @@ export default function Register() {
     if (Object.keys(errors).length > 0) return;
 
     const normalizedEmail = email.trim().toLowerCase();
+    submittingRef.current = true;
     setLoading(true);
     try {
       const response = await apiClient("/api/auth/register", {
@@ -157,6 +161,7 @@ export default function Register() {
     } catch {
       setFormError("Não foi possível conectar ao servidor. Tente novamente.");
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   }

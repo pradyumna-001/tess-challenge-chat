@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, act } from "@testing-library/react";
+import { render, screen, fireEvent, act, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Register, {
   isValidEmail,
@@ -104,10 +104,10 @@ describe("Register", () => {
     await submit();
 
     expect(screen.getByText(/este e-mail já está cadastrado/i)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /entrar/i })).toHaveAttribute(
-      "href",
-      "/login"
-    );
+    // Scoped to the alert: the page also has a standing "Entrar" link below.
+    expect(
+      within(screen.getByRole("alert")).getByRole("link", { name: /entrar/i })
+    ).toHaveAttribute("href", "/login");
     expect(vi.mocked(apiClient)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(setToken)).not.toHaveBeenCalled();
     expect(navigateMock).not.toHaveBeenCalled();
@@ -206,10 +206,9 @@ describe("Register", () => {
     expect(
       screen.getByText(/conta criada, mas não foi possível entrar automaticamente/i)
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /entrar/i })).toHaveAttribute(
-      "href",
-      "/login"
-    );
+    expect(
+      within(screen.getByRole("alert")).getByRole("link", { name: /entrar/i })
+    ).toHaveAttribute("href", "/login");
     expect(vi.mocked(setToken)).not.toHaveBeenCalled();
     expect(navigateMock).not.toHaveBeenCalled();
   });
