@@ -277,3 +277,17 @@ def override_current_user(test_user):
         yield test_user
     finally:
         app.dependency_overrides.pop(get_current_manager, None)
+
+
+# TEMPORARY CI DIAGNOSTIC (issue #10): GitHub Actions logs require sign-in
+# in this environment, so surface failing test nodeids/messages as workflow
+# annotations, which are visible signed-out. Remove before merge.
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    for report in terminalreporter.stats.get("failed", []):
+        longrepr = str(getattr(report, "longrepr", ""))[-1800:]
+        message = longrepr.replace("%", "%25").replace("\n", "%0A")
+        print(f"::error title=pytest failure::{report.nodeid} :: {message}")
+    for report in terminalreporter.stats.get("error", []):
+        longrepr = str(getattr(report, "longrepr", ""))[-1800:]
+        message = longrepr.replace("%", "%25").replace("\n", "%0A")
+        print(f"::error title=pytest error::{report.nodeid} :: {message}")
