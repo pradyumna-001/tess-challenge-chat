@@ -146,7 +146,12 @@ DOCUMENT_VISION_SYSTEM_PROMPT = (
 # temporarily unavailable" before any token streams. Retrying once, only when
 # nothing was yielded yet, turns that outage blip into a successful turn
 # instead of a failed message; a second failure surfaces legibly as before.
+# The same-model retry alone did not clear the scanned-PDF proof (six 503s on
+# 18/12/2026), so vision turns retry on a fallback vision model instead: the
+# screening outage is tied to the primary model's serving path, and a smaller
+# VLM can still read the page. Non-vision turns keep the same-model retry.
 _TRANSIENT_RETRY_DELAY_SECONDS = 2.0
+_VISION_FALLBACK_MODEL = settings.NVIDIA_VISION_FALLBACK_MODEL
 
 
 def _is_transient_provider_error(exc: Exception) -> bool:
@@ -158,6 +163,19 @@ def _is_transient_provider_error(exc: Exception) -> bool:
         or "content safety screening" in text
         or "temporarily unavailable" in text
     )
+
+
+def _is_vision_turn(messages: list[dict[str, Any]], model: str) -> bool:
+    """True when the turn sends image content to a vision model."""
+    if model == settings.NVIDIA_VISION_MODEL:
+        return True
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    return True
+    return False
 
 
 async def _stream_completion(
@@ -267,10 +285,23 @@ async def llm_stream(
     accumulated = ""
     tool_calls: list[dict[str, Any]] = []
     yielded_any = False
+    primary_model = model or _MODEL
+    fallback_model = (_VISION_FALLBACK_MODEL or "").strip()
+    use_vision_fallback = (
+        _is_vision_turn(messages, primary_model)
+        and bool(fallback_model)
+        and fallback_model != primary_model
+    )
+    state["model_used"] = primary_model
+    first_exc: Exception | None = None
     for attempt in range(2):
+        attempt_model = primary_model
+        if attempt == 1 and use_vision_fallback:
+            attempt_model = fallback_model
+            state["vision_fallback_used"] = True
         try:
             async for delta, tokens_used, tool_call_deltas in _stream_completion(
-                messages, openai_client, tools=tools, model=model
+                messages, openai_client, tools=tools, model=attempt_model
             ):
                 if tokens_used is not None:
                     state["tokens_used"] = tokens_used
@@ -280,16 +311,22 @@ async def llm_stream(
                 if tool_call_deltas is not None:
                     tool_calls = tool_call_deltas
                 state["tool_calls"] = tool_calls
+                state["model_used"] = attempt_model
                 yielded_any = True
                 yield delta or "", accumulated, tool_calls
             break
         except Exception as exc:
             # Retry once only for a transient provider failure that struck
             # before any token reached the client; a partial stream is never
-            # replayed (it would duplicate visible text).
+            # replayed (it would duplicate visible text). Vision turns retry
+            # on the fallback vision model; other turns retry the same model.
+            # A fallback failure surfaces chained to the original error.
             if attempt == 0 and not yielded_any and _is_transient_provider_error(exc):
+                first_exc = exc
                 await asyncio.sleep(_TRANSIENT_RETRY_DELAY_SECONDS)
                 continue
+            if first_exc is not None:
+                raise exc from first_exc
             raise
 
 
@@ -309,7 +346,7 @@ async def llm_reason(state: AgentState) -> AgentState:
         return {
             **state,
             "response": accumulated,
-            "model": _MODEL,
+            "model": state.get("model_used") or _MODEL,
             "tokens_used": state.get("tokens_used"),
             "latency_ms": int((time.perf_counter() - start) * 1000),
             "next": "tool_execute" if state.get("tool_calls") else "respond",
