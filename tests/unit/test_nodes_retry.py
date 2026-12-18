@@ -7,15 +7,23 @@ fallback vision model, other turns retry the same model. Other errors, and
 errors after a partial stream, surface immediately. A fallback failure
 (including a 410 from a reserve model past end of life) surfaces chained
 to the original 503.
+
+A provider attempt that hangs instead of erroring (18/12/2026 re-proofs:
+~4–5 minutes on "Digitando…" until the proxy dropped the stream) is
+bounded per attempt: exceeding the first-token/stall/attempt budget
+raises ProviderTimeoutError, which the retry treats as transient exactly
+like the 503 path — but only before the first token; a stalled partial
+stream surfaces the timeout without replay.
 """
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 import app.graph.nodes as nodes_mod
-from app.graph.nodes import llm_stream
+from app.graph.nodes import ProviderTimeoutError, llm_stream
 
 _TRANSIENT_503 = Exception(
     "Error code: 503 - {'error': {'message': "
@@ -244,3 +252,141 @@ async def test_vision_fallback_model_gone_surfaces_chained(_vision_fallback):
     assert create.call_args_list[1].kwargs["model"] == _FALLBACK_VISION
     # The 410 surfaces legibly, chained to the original 503.
     assert excinfo.value.__cause__ is _TRANSIENT_503
+
+
+# --- Per-attempt timeouts (issue #10 hang) ----------------------------------
+#
+# The 18/12/2026 re-proofs after PR #121 hung ~4–5 minutes with no
+# exception, so the fallback never triggered. These tests pin the
+# bounded-attempt behavior with tiny budgets: a hang raises
+# ProviderTimeoutError and flows through the same retry/fallback rules
+# as the 503 path.
+
+
+@pytest.fixture
+def _fast_timeouts(monkeypatch):
+    monkeypatch.setattr(nodes_mod, "_FIRST_TOKEN_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(nodes_mod, "_RETRY_FIRST_TOKEN_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(nodes_mod, "_STREAM_STALL_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(nodes_mod, "_ATTEMPT_TIMEOUT_SECONDS", 1.0)
+
+
+async def _hanging_chunks():
+    await asyncio.Event().wait()
+    yield _chunk("never")  # pragma: no cover - unreachable
+
+
+@pytest.mark.asyncio
+async def test_vision_first_token_timeout_uses_fallback_model(
+    _vision_fallback, _fast_timeouts
+):
+    client, create = _fake_client([_hanging_chunks(), _chunks("círculo azul")])
+    state = _vision_state()
+
+    deltas = [
+        delta
+        async for delta, _acc, _calls in llm_stream(
+            state, client=client, model=_PRIMARY_VISION
+        )
+    ]
+
+    assert deltas == ["círculo azul"]
+    assert create.await_count == 2
+    assert create.call_args_list[0].kwargs["model"] == _PRIMARY_VISION
+    assert create.call_args_list[1].kwargs["model"] == _FALLBACK_VISION
+    assert state["model_used"] == _FALLBACK_VISION
+    assert state["vision_fallback_used"] is True
+
+
+@pytest.mark.asyncio
+async def test_vision_fallback_timeout_surfaces_chained(
+    _vision_fallback, _fast_timeouts
+):
+    client, create = _fake_client([_hanging_chunks(), _hanging_chunks()])
+    state = _vision_state()
+
+    with pytest.raises(ProviderTimeoutError, match="timed out") as excinfo:
+        async for _ in llm_stream(state, client=client, model=_PRIMARY_VISION):
+            pass
+
+    assert create.await_count == 2
+    assert create.call_args_list[1].kwargs["model"] == _FALLBACK_VISION
+    # The fallback timeout surfaces legibly, chained to the primary one.
+    assert isinstance(excinfo.value.__cause__, ProviderTimeoutError)
+
+
+@pytest.mark.asyncio
+async def test_text_first_token_timeout_retries_same_model(
+    _vision_fallback, _fast_timeouts
+):
+    client, create = _fake_client([_hanging_chunks(), _chunks("ok")])
+    state = {"messages": [], "user_message": "oi"}
+
+    deltas = [
+        delta
+        async for delta, _acc, _calls in llm_stream(
+            state, client=client, model="text-model"
+        )
+    ]
+
+    assert deltas == ["ok"]
+    assert create.await_count == 2
+    assert create.call_args_list[0].kwargs["model"] == "text-model"
+    assert create.call_args_list[1].kwargs["model"] == "text-model"
+    assert not state.get("vision_fallback_used")
+
+
+@pytest.mark.asyncio
+async def test_create_hang_times_out_and_falls_back(
+    _vision_fallback, _fast_timeouts
+):
+    """The hang can strike inside create() itself, before any stream."""
+    calls = []
+
+    async def _create(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            await asyncio.Event().wait()
+        return _chunks("quadrado vermelho")
+
+    client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(create=AsyncMock(side_effect=_create))
+        )
+    )
+    state = _vision_state()
+
+    deltas = [
+        delta
+        async for delta, _acc, _calls in llm_stream(
+            state, client=client, model=_PRIMARY_VISION
+        )
+    ]
+
+    assert deltas == ["quadrado vermelho"]
+    assert len(calls) == 2
+    assert calls[1]["model"] == _FALLBACK_VISION
+
+
+@pytest.mark.asyncio
+async def test_stall_after_first_token_times_out_without_replay(
+    _vision_fallback, _fast_timeouts
+):
+    async def _partial_then_hang():
+        yield _chunk("par")
+        await asyncio.Event().wait()
+
+    client, create = _fake_client([_partial_then_hang()])
+    state = _vision_state()
+
+    seen = []
+    with pytest.raises(ProviderTimeoutError, match="next chunk"):
+        async for delta, _acc, _calls in llm_stream(
+            state, client=client, model=_PRIMARY_VISION
+        ):
+            seen.append(delta)
+
+    assert seen == ["par"]
+    # A partial stream is never replayed, timeouts included.
+    assert create.await_count == 1
+    assert not state.get("vision_fallback_used")

@@ -55,6 +55,18 @@ class Settings(BaseSettings):
     NVIDIA_FALLBACK_MODEL: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
     NVIDIA_TITLE_MODEL: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
 
+    # --- LLM streaming timeouts (issue #10) ---
+    # A provider attempt that hangs must fail fast enough for the
+    # retry/vision fallback to trigger and for the SSE stream to stay
+    # alive: bound the wait for the first token per attempt, the gap
+    # between streamed chunks once tokens flow, and the whole attempt.
+    # The retry/fallback attempt gets a longer first-token budget
+    # because it is the last chance to answer the turn.
+    LLM_FIRST_TOKEN_TIMEOUT_SECONDS: float = 75.0
+    LLM_RETRY_FIRST_TOKEN_TIMEOUT_SECONDS: float = 120.0
+    LLM_STREAM_STALL_TIMEOUT_SECONDS: float = 60.0
+    LLM_ATTEMPT_TIMEOUT_SECONDS: float = 300.0
+
     # --- Web search / scraping (Tavily) ---
     TAVILY_API_KEY: str | None = None
 

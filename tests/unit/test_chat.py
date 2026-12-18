@@ -10,6 +10,9 @@ persistence. Mirrors the mocked-session pattern established in
 ``tests/test_auth.py``.
 """
 
+import asyncio
+import time
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import fitz
@@ -19,6 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.api.routes.chat as chat_mod
+from app.graph.nodes import ProviderTimeoutError
 from app.main import app
 
 FAKE_USER_ID = "user-123"
@@ -75,6 +79,10 @@ def _mock_session(conversation=None, messages=None, scalar_one_value=1):
     credit_account_result.scalar_one_or_none.return_value = credit_account
     ledger_entry_result = MagicMock()
     ledger_entry_result.scalar_one_or_none.return_value = None
+    # The background finalize (issue #10) checks for an existing
+    # message_completed by turn_key; no prior completion exists here.
+    audit_event_result = MagicMock()
+    audit_event_result.scalar_one_or_none.return_value = None
 
     async def _execute(statement, *args, **kwargs):
         descriptions = getattr(statement, "column_descriptions", [])
@@ -84,6 +92,8 @@ def _mock_session(conversation=None, messages=None, scalar_one_value=1):
             return credit_account_result
         if entity_name == "CreditLedgerEntry":
             return ledger_entry_result
+        if entity_name == "AuditEvent":
+            return audit_event_result
         return result
 
     session.execute = AsyncMock(side_effect=_execute)
@@ -274,6 +284,128 @@ def test_send_message_stream_error(client, monkeypatch):
         and getattr(a, "status", None) == "failed"
         for a in added
     ), added
+
+
+# ---------------------------------------------------------------------------
+# Stream hang hardening (issue #10): SSE heartbeats, timeout completion,
+# and the exactly-one message_completed guarantee on disconnect.
+# ---------------------------------------------------------------------------
+
+
+def _completion_events(session):
+    added = [a[0][0] for a in session.add.call_args_list]
+    return [
+        a for a in added if getattr(a, "event_name", None) == "message_completed"
+    ]
+
+
+def test_heartbeat_emitted_during_slow_stream(client, monkeypatch):
+    """A slow generation must write SSE keepalives, not idle-drop."""
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    session = _mock_session(conversation=conversation, messages=[])
+    monkeypatch.setattr(chat_mod, "_SSE_HEARTBEAT_SECONDS", 0.05)
+
+    async def _slow_stream(state, client=None, **kwargs):
+        await asyncio.sleep(0.22)
+        yield ("devagar", "devagar", None)
+
+    monkeypatch.setattr(chat_mod, "llm_stream", _slow_stream)
+    resp = _post(client, FAKE_CONV_ID, "hello", session)
+
+    assert resp.status_code == 200, resp.text
+    assert ": keepalive" in resp.text
+    assert "event: token\ndata: devagar" in resp.text
+    assert "event: done" in resp.text
+    completions = _completion_events(session)
+    assert len(completions) == 1
+    assert completions[0].status == "succeeded"
+
+
+def test_provider_timeout_records_failed_completion_and_settles(
+    client, monkeypatch
+):
+    """A bounded-attempt timeout ends the turn legibly, exactly once."""
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    session = _mock_session(conversation=conversation, messages=[])
+
+    async def _timing_out_stream(state, client=None, **kwargs):
+        raise ProviderTimeoutError(
+            "provider timed out after 120s waiting for the first token "
+            "(model fallback-vision-model)"
+        )
+        yield  # pragma: no cover - unreachable
+
+    monkeypatch.setattr(chat_mod, "llm_stream", _timing_out_stream)
+    resp = _post(client, FAKE_CONV_ID, "hello", session)
+
+    assert resp.status_code == 200, resp.text
+    assert "event: error" in resp.text
+    assert "timed out" in resp.text
+    completions = _completion_events(session)
+    assert len(completions) == 1
+    assert completions[0].status == "failed"
+    assert "timed out" in completions[0].error_message
+    # The reserve was settled (released on stream error), not leaked.
+    added = [a[0][0] for a in session.add.call_args_list]
+    assert any(
+        getattr(a, "event_name", None) == "credit_settled" for a in added
+    ), added
+
+
+def test_disconnect_records_failed_completion_in_background(client, monkeypatch):
+    """Client disconnect mid-stream still ends the turn exactly once."""
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    session = _mock_session(conversation=conversation, messages=[])
+    bg_session = _mock_session(conversation=conversation, messages=[])
+
+    @asynccontextmanager
+    async def _bg_scope():
+        yield bg_session
+
+    monkeypatch.setattr(chat_mod, "session_scope", _bg_scope)
+
+    async def _hanging_stream(state, client=None, **kwargs):
+        yield ("parcial", "parcial", None)
+        await asyncio.sleep(30)
+        yield ("nunca", "parcialnunca", None)  # pragma: no cover
+
+    monkeypatch.setattr(chat_mod, "llm_stream", _hanging_stream)
+    app.dependency_overrides[chat_mod.get_db] = _override_get_db(session)
+    app.dependency_overrides[
+        chat_mod.get_current_manager
+    ] = _override_current_user(_fake_user())
+    try:
+        with client.stream(
+            "POST",
+            f"/api/chat/{FAKE_CONV_ID}/message",
+            json={"content": "hello"},
+        ) as resp:
+            assert resp.status_code == 200
+            for chunk in resp.iter_text():
+                if "event: token" in chunk:
+                    break
+        # Exiting the stream context disconnects the client; the
+        # background finalize must now record the completion.
+        deadline = time.time() + 5
+        completions = []
+        while time.time() < deadline:
+            completions = _completion_events(bg_session)
+            if completions:
+                break
+            time.sleep(0.05)
+    finally:
+        app.dependency_overrides.clear()
+
+    assert len(completions) == 1
+    assert completions[0].status == "failed"
+    assert completions[0].error_message == "client disconnected"
+    # Settlement also happened in the background finalize.
+    bg_added = [a[0][0] for a in bg_session.add.call_args_list]
+    assert any(
+        getattr(a, "event_name", None) == "credit_settled" for a in bg_added
+    ), bg_added
+    # The inline path recorded no completion of its own.
+    assert _completion_events(session) == []
 
 
 # ---------------------------------------------------------------------------

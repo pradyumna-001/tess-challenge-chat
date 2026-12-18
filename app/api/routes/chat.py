@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
+from contextlib import suppress
 from typing import Any, AsyncGenerator
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -35,13 +37,14 @@ from app.core.config import settings
 from app.db.models import (
     AuditEvent,
     Conversation,
+    CreditLedgerEntry,
     Document,
     DocumentChunk,
     Message,
     MessagePart,
     ToolCall,
 )
-from app.db.session import get_db
+from app.db.session import get_db, session_scope
 from app.graph.checkpointer import build_state
 from app.graph.nodes import (
     DOCUMENT_SYSTEM_PROMPT,
@@ -71,11 +74,21 @@ from app.services.title import provisional_title, schedule_title_after_first_rep
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
+logger = logging.getLogger(__name__)
+
 # SSE chunk header / cache controls so proxies do not buffer the stream.
 _SSE_HEADERS = {
     "Cache-Control": "no-cache, no-transform",
     "X-Accel-Buffering": "no",
 }
+
+# SSE keepalive (issue #10): a generation that produces no token for a
+# while (vision calls especially) must still write to the socket, or
+# proxies drop the idle stream and the client sees a network error
+# with no completion audit. An SSE comment line is ignored by parsers
+# and carries no event.
+_SSE_HEARTBEAT_SECONDS = 15.0
+_SSE_HEARTBEAT = ": keepalive\n\n"
 
 
 class ImageIn(BaseModel):
@@ -558,6 +571,108 @@ def _sse(event: str, data: Any) -> str:
     return f"event: {event}\ndata: {payload}\n\n"
 
 
+async def _stream_with_heartbeats(agen):
+    """Yield ``("heartbeat", None)`` while awaiting items from ``agen``.
+
+    Items arrive as ``("item", item)``. The producer runs as a task
+    feeding a queue so waiting for the next item never cancels the
+    generator (cancelling ``__anext__`` would kill the very stream we
+    are waiting on). Producer failures are forwarded to the consumer;
+    consumer cancellation cancels the producer so the provider stream
+    closes instead of leaking.
+    """
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def _produce() -> None:
+        try:
+            async for item in agen:
+                await queue.put(("item", item))
+            await queue.put(("end", None))
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:  # forwarded to the consumer below
+            await queue.put(("error", exc))
+
+    producer = asyncio.ensure_future(_produce())
+    try:
+        while True:
+            try:
+                kind, payload = await asyncio.wait_for(
+                    queue.get(), timeout=_SSE_HEARTBEAT_SECONDS
+                )
+            except asyncio.TimeoutError:
+                yield "heartbeat", None
+                continue
+            if kind == "end":
+                return
+            if kind == "error":
+                raise payload
+            yield "item", payload
+    finally:
+        if not producer.done():
+            producer.cancel()
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(producer)
+
+
+async def _assistant_reply_persisted(
+    db: AsyncSession, conversation_id: str, content: str
+) -> bool:
+    """True when the last message already is this assistant reply.
+
+    Guards the background finalize (client-disconnect path) against
+    persisting the reply twice when the inline finalize was cancelled
+    after its settle commit but before the completion commit.
+    """
+    result = await db.execute(
+        select(Message)
+        .where(Message.conversation_id == conversation_id)
+        .options(selectinload(Message.parts))
+        .order_by(Message.order_number.desc())
+        .limit(1)
+    )
+    last = result.scalar_one_or_none()
+    if last is None or last.role != "assistant":
+        return False
+    text = "".join(
+        part.content or ""
+        for part in sorted(last.parts or [], key=lambda p: p.order_index)
+        if part.type == "text"
+    )
+    return text == content
+
+
+# Background turn finalization (issue #10): when the client disconnects
+# mid-stream, the streaming generator is cancelled and its inline
+# settle/audit never runs. The finalize then completes in a background
+# task on a fresh session so every turn still ends with exactly one
+# message_completed event. Strong references mirror the title
+# scheduler (app/services/title.py).
+_pending_finalize_tasks: set[asyncio.Task] = set()
+
+
+def _schedule_background_finalize(finalize) -> None:
+    """Run ``finalize(session, check_existing=True)`` in the background."""
+
+    async def _run() -> None:
+        async with session_scope() as session:
+            await finalize(session, check_existing=True)
+
+    task = asyncio.ensure_future(_run())
+    _pending_finalize_tasks.add(task)
+
+    def _done(done_task: asyncio.Task) -> None:
+        _pending_finalize_tasks.discard(done_task)
+        exc = None if done_task.cancelled() else done_task.exception()
+        if exc is not None:
+            logger.error(
+                "background turn finalize failed",
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+
+    task.add_done_callback(_done)
+
+
 async def _audit(
     db: AsyncSession,
     event_name: str,
@@ -785,17 +900,199 @@ async def send_message(
         error: str | None = None
         total_tokens = 0
         tool_results: list[dict[str, Any]] = []
+        generation_done = False
+        completion_done = False
+        reserve_ok = False
+
+        async def _finalize_turn(
+            session: AsyncSession, *, check_existing: bool = False
+        ) -> None:
+            """Persist the reply, settle credits and record completion.
+
+            Runs exactly once per turn (issue #10): inline on the
+            normal/provider-error paths, or in the background on a
+            fresh session when the client disconnected mid-stream.
+            ``check_existing`` (background path) skips work the inline
+            finalize already committed before being cancelled, keyed
+            by the per-turn ``turn_key`` in the completion metadata.
+            """
+            nonlocal completion_done
+            if completion_done:
+                return
+            if check_existing:
+                existing = await session.execute(
+                    select(AuditEvent.id).where(
+                        AuditEvent.event_name == "message_completed",
+                        AuditEvent.conversation_id == conv_id,
+                        AuditEvent.event_metadata["turn_key"].as_string()
+                        == turn_key,
+                    )
+                )
+                if existing.scalar_one_or_none() is not None:
+                    completion_done = True
+                    return
+
+            # Persist the assistant message before `done` so the turn
+            # is durable even if the client disconnects mid-stream.
+            persisted_now = False
+            if full_response and not error:
+                already = check_existing and await _assistant_reply_persisted(
+                    session, conv_id, full_response
+                )
+                if not already:
+                    await _save_message(session, conv_id, "assistant", full_response)
+                    persisted_now = True
+
+                # After the FIRST assistant reply, schedule title
+                # generation so it never blocks or delays the reply.
+                # The scheduler keeps a strong reference to the task
+                # (issue #67, M5-15). Scheduling via BackgroundTasks
+                # from inside this streaming generator was unreliable:
+                # the task was added after the StreamingResponse had
+                # already been returned (issue #99).
+                if is_first_exchange and persisted_now:
+                    schedule_title_after_first_reply(
+                        conversation_id=conv_id,
+                        user_id=user_id,
+                        user_message=message_content,
+                        assistant_message=full_response,
+                        correlation_id=correlation_id or "",
+                    )
+            state["tokens_used"] = total_tokens or None
+            # Audit records the model that actually served the turn: a
+            # vision turn may have fallen back after a transient 503
+            # or timeout (issue #10). The fallback flag wins over
+            # model_used because a later tool-synthesis pass on the
+            # primary model must not erase the fallback from audit.
+            vision_fallback_used = bool(state.get("vision_fallback_used"))
+            served_model = (
+                settings.NVIDIA_VISION_FALLBACK_MODEL
+                if vision_fallback_used
+                else (state.get("model_used") or turn_model)
+            )
+
+            # Settle the reserve against real provider usage (ADR 013).
+            # Idempotent per turn; a settle failure is audited, never
+            # hidden, and does not lose the persisted reply above. The
+            # background path settles only when the reserve actually
+            # committed — a disconnect during the reserve itself must
+            # not refund credits that were never debited.
+            should_settle = reserve_ok
+            if check_existing and not should_settle:
+                reserve_entry = await session.execute(
+                    select(CreditLedgerEntry.id).where(
+                        CreditLedgerEntry.idempotency_key
+                        == f"chat:{turn_key}:reserve"
+                    )
+                )
+                should_settle = reserve_entry.scalar_one_or_none() is not None
+            if should_settle:
+                try:
+                    await credits.settle_turn(
+                        session,
+                        user_id=user_id,
+                        conversation_id=conv_id,
+                        correlation_id=correlation_id or turn_key,
+                        turn_key=turn_key,
+                        tokens_used=total_tokens or None,
+                        model=served_model,
+                        tool_names=[
+                            tr.get("tool_name")
+                            for tr in (state.get("tool_results") or [])
+                            if tr.get("tool_name")
+                        ],
+                        stream_error=bool(error),
+                    )
+                except Exception as exc:  # noqa: BLE001 - audited below
+                    await session.rollback()
+                    await _audit(
+                        session,
+                        "credit_settled",
+                        conv_id,
+                        user_id,
+                        correlation_id,
+                        status_value="failed",
+                        error_message=f"settle failed: {exc}",
+                        tokens_used=total_tokens or None,
+                    )
+                    await session.commit()
+
+            if has_image:
+                await _audit(
+                    session,
+                    "image_analyzed",
+                    conv_id,
+                    user_id,
+                    correlation_id,
+                    status_value="failed" if error else "succeeded",
+                    error_message=error,
+                    tokens_used=total_tokens or None,
+                    cost_cents=credits.actual_cost_cents(total_tokens or None),
+                    model=served_model,
+                    event_metadata=(
+                        {
+                            "content_type": image.content_type,
+                            "size_bytes": image.size_bytes,
+                            "filename": image.filename,
+                            **(
+                                {"vision_fallback_used": True, "primary_model": turn_model}
+                                if vision_fallback_used
+                                else {}
+                            ),
+                        }
+                        if image is not None
+                        else {
+                            "source": "history",
+                            **(
+                                {"vision_fallback_used": True, "primary_model": turn_model}
+                                if vision_fallback_used
+                                else {}
+                            ),
+                        }
+                    ),
+                )
+
+            await _audit(
+                session,
+                "message_completed",
+                conv_id,
+                user_id,
+                correlation_id,
+                status_value="failed" if error else "succeeded",
+                error_message=error,
+                tokens_used=total_tokens or None,
+                model=served_model,
+                event_metadata={
+                    "turn_key": turn_key,
+                    **(
+                        {"vision_fallback_used": True, "primary_model": turn_model}
+                        if vision_fallback_used
+                        else {}
+                    ),
+                },
+            )
+            await session.commit()
+            completion_done = True
 
         # Credit cap gate (ADR 013): reserve before any provider call.
         # A refused reserve blocks the turn with a legible SSE error and
         # a credit_cap_reached audit event; the user message stays saved.
-        reserve = await credits.reserve_for_turn(
-            db,
-            user_id=user_id,
-            conversation_id=conv_id,
-            correlation_id=correlation_id or turn_key,
-            turn_key=turn_key,
-        )
+        try:
+            reserve = await credits.reserve_for_turn(
+                db,
+                user_id=user_id,
+                conversation_id=conv_id,
+                correlation_id=correlation_id or turn_key,
+                turn_key=turn_key,
+            )
+        except asyncio.CancelledError:
+            # Disconnected during the reserve: still record the one
+            # completion event (background finalize checks whether
+            # the reserve committed before settling).
+            error = "client disconnected"
+            _schedule_background_finalize(_finalize_turn)
+            raise
+        reserve_ok = reserve.ok
         if not reserve.ok:
             await _audit(
                 db,
@@ -805,6 +1102,7 @@ async def send_message(
                 correlation_id,
                 status_value="failed",
                 error_message="credit_cap_reached",
+                event_metadata={"turn_key": turn_key},
             )
             if has_image:
                 await _audit(
@@ -830,274 +1128,215 @@ async def send_message(
             )
             return
 
+
+        cancelled = False
         try:
-            # First LLM pass: stream tokens and collect any tool_calls the
-            # LLM requests (M3 tool loop).
-            tool_calls: list[dict[str, Any]] = []
-            # Vision/document turns run without tools: the attachment is the
-            # subject of the turn, and untrusted image/PDF content must not
-            # be able to steer tool calls or blur the attachment audit.
-            async for delta, accumulated, calls in llm_stream(
-                state,
-                tools=None if has_image or has_document_context else TOOLS,
-                model=turn_model,
-                system_prompt=turn_system_prompt,
-            ):
-                full_response = accumulated
-                tool_calls = calls or []
-                yield _sse("token", delta)
-                await asyncio.sleep(0)
-            total_tokens += state.get("tokens_used") or 0
-            state["tokens_used"] = None
-
-            # If the LLM requested tools, execute them and feed results back
-            # for a final answer pass (single tool round-trip in M3).
-            if tool_calls and not error:
-                state["tool_calls"] = tool_calls
-
-                # Audit: tool_call_started for each requested tool before
-                # execution, so the lifecycle (started → succeeded/failed) is
-                # fully reconstructed from audit events.
-                for tr in state["tool_calls"]:
-                    await _audit(
-                        db,
-                        "tool_call_started",
-                        conv_id,
-                        user_id,
-                        correlation_id,
-                        status_value="succeeded",
-                        tool_name=tr.get("function", {}).get("name", "unknown"),
+            try:
+                # First LLM pass: stream tokens (with SSE heartbeats so
+                # a slow vision call cannot idle-drop the stream) and
+                # collect any tool_calls the LLM requests (M3 tool loop).
+                tool_calls: list[dict[str, Any]] = []
+                # Vision/document turns run without tools: the
+                # attachment is the subject of the turn, and untrusted
+                # image/PDF content must not be able to steer tool
+                # calls or blur the attachment audit.
+                async for kind, item in _stream_with_heartbeats(
+                    llm_stream(
+                        state,
+                        tools=None if has_image or has_document_context else TOOLS,
+                        model=turn_model,
+                        system_prompt=turn_system_prompt,
                     )
-                await db.commit()
-
-                executed = await tool_execute(state)
-                tool_results = executed.get("tool_results") or []
-
-                # Persist tool call + result records for audit reconstruction.
-                for tr in tool_results:
-                    await _save_tool_call(db, conv_id, tr)
-                    await _audit(
-                        db,
-                        "tool_call_succeeded" if not tr.get("error") else "tool_call_failed",
-                        conv_id,
-                        user_id,
-                        correlation_id,
-                        status_value="failed" if tr.get("error") else "succeeded",
-                        error_message=tr.get("error"),
-                        tool_name=tr.get("tool_name"),
-                    )
-                await db.commit()
-
-                # OpenAI tool-calling contract: the assistant message that
-                # requested the tools (carrying the tool_calls collected in
-                # the first pass), then one tool message per result, each
-                # with tool_call_id matching the call it answers. A tool
-                # error goes in as the content of its own tool message,
-                # never as a loose message.
-                state["messages"].append(
-                    {
-                        "role": "assistant",
-                        "content": full_response or None,
-                        "tool_calls": [
-                            {
-                                "id": tc.get("id"),
-                                "type": "function",
-                                "function": {
-                                    "name": (tc.get("function") or {}).get(
-                                        "name", "unknown"
-                                    ),
-                                    "arguments": (tc.get("function") or {}).get(
-                                        "arguments", "{}"
-                                    ),
-                                },
-                            }
-                            for tc in tool_calls
-                        ],
-                    }
-                )
-                for tr in tool_results:
-                    content = tr.get("content") or ""
-                    if tr.get("error"):
-                        content = f"[tool error: {tr['error']}]"
-                    state["messages"].append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tr.get("tool_call_id"),
-                            "content": content,
-                        }
-                    )
-                state["user_message"] = None
-
-                # Second LLM pass: incorporate tool results into the final
-                # answer, streaming tokens as they arrive. No tools here — the
-                # model must answer with text (citing the sources), not request
-                # another tool call. Web turns keep an explicit citation/
-                # fallback prompt on this pass; without it the final answer
-                # could drop the source URLs the tool returned.
-                has_web_result = any(
-                    tr.get("tool_name") in {"web_search", "web_scrape"}
-                    for tr in tool_results
-                )
-                async for delta, accumulated, _calls in llm_stream(
-                    state,
-                    model=turn_model,
-                    system_prompt=(
-                        turn_system_prompt
-                        or (
-                            WEB_SEARCH_ANSWER_SYSTEM_PROMPT
-                            if has_web_result
-                            else None
-                        )
-                    ),
                 ):
+                    if kind == "heartbeat":
+                        yield _SSE_HEARTBEAT
+                        continue
+                    delta, accumulated, calls = item
                     full_response = accumulated
+                    tool_calls = calls or []
                     yield _sse("token", delta)
                     await asyncio.sleep(0)
                 total_tokens += state.get("tokens_used") or 0
-        except Exception as exc:  # surface as SSE error
-            error = f"stream failed: {exc}"
+                state["tokens_used"] = None
 
-        if not error and tool_results:
-            web_footer = _web_citation_footer(tool_results, full_response)
-            web_note = _web_failure_note(tool_results, full_response)
-            addition = web_footer or web_note
-            if addition:
-                if full_response.strip():
-                    full_response += addition
-                    yield _sse("token", addition)
-                else:
-                    full_response = addition.strip()
-                    yield _sse("token", full_response)
-                await asyncio.sleep(0)
+                # If the LLM requested tools, execute them and feed
+                # results back for a final answer pass (single tool
+                # round-trip in M3).
+                if tool_calls and not error:
+                    state["tool_calls"] = tool_calls
 
-        if full_response and not error and has_document_context:
-            footer = _document_citation_footer(ranked_chunks, visual_pages)
-            if footer and "Fontes do documento:" not in full_response:
-                full_response += footer
-                yield _sse("token", footer)
-                await asyncio.sleep(0)
+                    # Audit: tool_call_started for each requested tool
+                    # before execution, so the lifecycle (started →
+                    # succeeded/failed) is fully reconstructed from
+                    # audit events.
+                    for tr in state["tool_calls"]:
+                        await _audit(
+                            db,
+                            "tool_call_started",
+                            conv_id,
+                            user_id,
+                            correlation_id,
+                            status_value="succeeded",
+                            tool_name=tr.get("function", {}).get("name", "unknown"),
+                        )
+                    await db.commit()
 
-        # Persist the assistant message + audit completion before `done` so
-        # the turn is durable even if the client disconnects mid-stream.
-        if full_response and not error:
-            await _save_message(db, conv_id, "assistant", full_response)
+                    # Tool execution can take seconds (web search);
+                    # heartbeat while waiting so the stream stays alive.
+                    tool_task = asyncio.ensure_future(tool_execute(state))
+                    try:
+                        while True:
+                            done, _pending = await asyncio.wait(
+                                {tool_task}, timeout=_SSE_HEARTBEAT_SECONDS
+                            )
+                            if done:
+                                executed = tool_task.result()
+                                break
+                            yield _SSE_HEARTBEAT
+                    finally:
+                        if not tool_task.done():
+                            tool_task.cancel()
+                    tool_results = executed.get("tool_results") or []
 
-            # After the FIRST assistant reply, schedule title generation so
-            # it never blocks or delays the reply. The scheduler keeps a
-            # strong reference to the task (issue #67, M5-15). Scheduling
-            # via BackgroundTasks from inside this streaming generator was
-            # unreliable: the task was added after the StreamingResponse
-            # had already been returned (issue #99).
-            if is_first_exchange:
-                schedule_title_after_first_reply(
-                    conversation_id=conv_id,
-                    user_id=user_id,
-                    user_message=message_content,
-                    assistant_message=full_response,
-                    correlation_id=correlation_id or "",
-                )
-        state["tokens_used"] = total_tokens or None
-        # Audit records the model that actually served the turn: a vision
-        # turn may have fallen back after a transient 503 (issue #10). The
-        # fallback flag wins over model_used because a later tool-synthesis
-        # pass on the primary model must not erase the fallback from audit.
-        vision_fallback_used = bool(state.get("vision_fallback_used"))
-        served_model = (
-            settings.NVIDIA_VISION_FALLBACK_MODEL
-            if vision_fallback_used
-            else (state.get("model_used") or turn_model)
-        )
+                    # Persist tool call + result records for audit
+                    # reconstruction.
+                    for tr in tool_results:
+                        await _save_tool_call(db, conv_id, tr)
+                        await _audit(
+                            db,
+                            "tool_call_succeeded" if not tr.get("error") else "tool_call_failed",
+                            conv_id,
+                            user_id,
+                            correlation_id,
+                            status_value="failed" if tr.get("error") else "succeeded",
+                            error_message=tr.get("error"),
+                            tool_name=tr.get("tool_name"),
+                        )
+                    await db.commit()
 
-        # Settle the reserve against real provider usage (ADR 013).
-        # Idempotent per turn; a settle failure is audited, never hidden,
-        # and does not lose the persisted reply above.
-        try:
-            await credits.settle_turn(
-                db,
-                user_id=user_id,
-                conversation_id=conv_id,
-                correlation_id=correlation_id or turn_key,
-                turn_key=turn_key,
-                tokens_used=total_tokens or None,
-                model=served_model,
-                tool_names=[
-                    tr.get("tool_name")
-                    for tr in (state.get("tool_results") or [])
-                    if tr.get("tool_name")
-                ],
-                stream_error=bool(error),
-            )
-        except Exception as exc:  # noqa: BLE001 - audited below
-            await db.rollback()
-            await _audit(
-                db,
-                "credit_settled",
-                conv_id,
-                user_id,
-                correlation_id,
-                status_value="failed",
-                error_message=f"settle failed: {exc}",
-                tokens_used=total_tokens or None,
-            )
-            await db.commit()
+                    # OpenAI tool-calling contract: the assistant
+                    # message that requested the tools (carrying the
+                    # tool_calls collected in the first pass), then one
+                    # tool message per result, each with tool_call_id
+                    # matching the call it answers. A tool error goes
+                    # in as the content of its own tool message, never
+                    # as a loose message.
+                    state["messages"].append(
+                        {
+                            "role": "assistant",
+                            "content": full_response or None,
+                            "tool_calls": [
+                                {
+                                    "id": tc.get("id"),
+                                    "type": "function",
+                                    "function": {
+                                        "name": (tc.get("function") or {}).get(
+                                            "name", "unknown"
+                                        ),
+                                        "arguments": (tc.get("function") or {}).get(
+                                            "arguments", "{}"
+                                        ),
+                                    },
+                                }
+                                for tc in tool_calls
+                            ],
+                        }
+                    )
+                    for tr in tool_results:
+                        content = tr.get("content") or ""
+                        if tr.get("error"):
+                            content = f"[tool error: {tr['error']}]"
+                        state["messages"].append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tr.get("tool_call_id"),
+                                "content": content,
+                            }
+                        )
+                    state["user_message"] = None
 
-        if has_image:
-            await _audit(
-                db,
-                "image_analyzed",
-                conv_id,
-                user_id,
-                correlation_id,
-                status_value="failed" if error else "succeeded",
-                error_message=error,
-                tokens_used=total_tokens or None,
-                cost_cents=credits.actual_cost_cents(total_tokens or None),
-                model=served_model,
-                event_metadata=(
-                    {
-                        "content_type": image.content_type,
-                        "size_bytes": image.size_bytes,
-                        "filename": image.filename,
-                        **(
-                            {"vision_fallback_used": True, "primary_model": turn_model}
-                            if vision_fallback_used
-                            else {}
-                        ),
-                    }
-                    if image is not None
-                    else {
-                        "source": "history",
-                        **(
-                            {"vision_fallback_used": True, "primary_model": turn_model}
-                            if vision_fallback_used
-                            else {}
-                        ),
-                    }
-                ),
-            )
+                    # Second LLM pass: incorporate tool results into
+                    # the final answer, streaming tokens as they
+                    # arrive. No tools here — the model must answer
+                    # with text (citing the sources), not request
+                    # another tool call. Web turns keep an explicit
+                    # citation/fallback prompt on this pass; without it
+                    # the final answer could drop the source URLs the
+                    # tool returned.
+                    has_web_result = any(
+                        tr.get("tool_name") in {"web_search", "web_scrape"}
+                        for tr in tool_results
+                    )
+                    async for kind, item in _stream_with_heartbeats(
+                        llm_stream(
+                            state,
+                            model=turn_model,
+                            system_prompt=(
+                                turn_system_prompt
+                                or (
+                                    WEB_SEARCH_ANSWER_SYSTEM_PROMPT
+                                    if has_web_result
+                                    else None
+                                )
+                            ),
+                        )
+                    ):
+                        if kind == "heartbeat":
+                            yield _SSE_HEARTBEAT
+                            continue
+                        delta, accumulated, _calls = item
+                        full_response = accumulated
+                        yield _sse("token", delta)
+                        await asyncio.sleep(0)
+                    total_tokens += state.get("tokens_used") or 0
 
-        await _audit(
-            db,
-            "message_completed",
-            conv_id,
-            user_id,
-            correlation_id,
-            status_value="failed" if error else "succeeded",
-            error_message=error,
-            tokens_used=total_tokens or None,
-            model=served_model,
-            event_metadata=(
-                {"vision_fallback_used": True, "primary_model": turn_model}
-                if vision_fallback_used
-                else None
-            ),
-        )
-        await db.commit()
+                if not error and tool_results:
+                    web_footer = _web_citation_footer(tool_results, full_response)
+                    web_note = _web_failure_note(tool_results, full_response)
+                    addition = web_footer or web_note
+                    if addition:
+                        if full_response.strip():
+                            full_response += addition
+                            yield _sse("token", addition)
+                        else:
+                            full_response = addition.strip()
+                            yield _sse("token", full_response)
+                        await asyncio.sleep(0)
+
+                if full_response and not error and has_document_context:
+                    footer = _document_citation_footer(ranked_chunks, visual_pages)
+                    if footer and "Fontes do documento:" not in full_response:
+                        full_response += footer
+                        yield _sse("token", footer)
+                        await asyncio.sleep(0)
+            except Exception as exc:  # surface as SSE error
+                error = f"stream failed: {exc}"
+
+            generation_done = True
+            await _finalize_turn(db)
+        except asyncio.CancelledError:
+            # Client disconnected (or the proxy dropped the stream):
+            # the inline finalize cannot run on a cancelled generator,
+            # so complete the turn in the background — settle credits
+            # and record the one message_completed event (issue #10).
+            cancelled = True
+            if error is None and not generation_done:
+                error = "client disconnected"
+            _schedule_background_finalize(_finalize_turn)
+            raise
+        finally:
+            if not completion_done and not cancelled:
+                # GeneratorExit (aclose) or an unexpected finalize
+                # failure: still guarantee the completion audit.
+                if error is None and not generation_done:
+                    error = "client disconnected"
+                _schedule_background_finalize(_finalize_turn)
 
         if error:
             yield _sse("error", {"message": error})
             return
         yield _sse("done", {"latency_ms": int((time.perf_counter() - start) * 1000)})
+
 
     return StreamingResponse(
         event_stream(), media_type="text/event-stream", headers=_SSE_HEADERS
