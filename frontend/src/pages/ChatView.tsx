@@ -72,8 +72,20 @@ export default function ChatView() {
   const [historyRetryTick, setHistoryRetryTick] = useState(0);
   const [draft, setDraft] = useState("");
   const [attachedFiles, setAttachedFiles] = useState<UploadResult[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+
+  // Vision analysis cap (issue #9), mirrored by the backend: the image
+  // data URL is persisted and re-sent as model context, so it stays small.
+  const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
   const handleFileReady = (file: UploadResult) => {
+    if (file.contentType.startsWith("image/") && file.sizeBytes > MAX_IMAGE_BYTES) {
+      setAttachError(
+        "Imagem muito grande para análise (máx. 5 MB). Envie uma imagem menor."
+      );
+      return;
+    }
+    setAttachError(null);
     setAttachedFiles((prev) => [...prev, file]);
     setDraft((prev) => (prev ? `${prev} ` : ""));
   };
@@ -86,8 +98,15 @@ export default function ChatView() {
     setAttachedFiles((prev) => prev.filter((f) => f.id !== id));
   };
 
+  // The first attached image travels structurally (vision, issue #9);
+  // every other attachment keeps the textual note (PDFs land in #10).
+  const firstImage = attachedFiles.find((f) =>
+    f.contentType.startsWith("image/")
+  );
+
   const buildMessageContent = (): string => {
     const attachments = attachedFiles
+      .filter((f) => f !== firstImage)
       .map((f) => `[Anexo: ${f.filename} (${f.contentType})]`)
       .join(" ");
     return `${attachments} ${draft}`.trim() || draft;
@@ -165,8 +184,11 @@ export default function ChatView() {
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const content = buildMessageContent();
-    if (!content || isStreaming) return;
-    sendMessage(content);
+    const image = firstImage
+      ? { data_url: firstImage.base64, filename: firstImage.filename }
+      : undefined;
+    if ((!content && !image) || isStreaming) return;
+    sendMessage(content, image);
     setDraft("");
     // Revoke blob URLs for attached files before clearing state.
     attachedFiles.forEach((f) => {
@@ -455,17 +477,28 @@ export default function ChatView() {
                   {msg.role === "assistant" ? (
                     <MarkdownRenderer content={msg.content} isStreaming={isStreamingMessage} />
                   ) : (
-                    // User messages: plain text, preserve whitespace
-                    <pre style={{
-                      margin: 0,
-                      fontFamily: "inherit",
-                      fontSize: "inherit",
-                      lineHeight: "inherit",
-                      whiteSpace: "pre-wrap",
-                      wordWrap: "break-word",
-                    }}>
-                      {msg.content}
-                    </pre>
+                    <>
+                      {msg.image && (
+                        <img
+                          src={msg.image}
+                          alt="Imagem enviada"
+                          className="message__image"
+                        />
+                      )}
+                      {msg.content && (
+                        // User messages: plain text, preserve whitespace
+                        <pre style={{
+                          margin: 0,
+                          fontFamily: "inherit",
+                          fontSize: "inherit",
+                          lineHeight: "inherit",
+                          whiteSpace: "pre-wrap",
+                          wordWrap: "break-word",
+                        }}>
+                          {msg.content}
+                        </pre>
+                      )}
+                    </>
                   )}
                 </div>
               );
@@ -495,6 +528,11 @@ export default function ChatView() {
       </div>
 
       <div className="composer__attach">
+        {attachError && (
+          <div role="alert" className="alert alert--error mb-4">
+            {attachError}
+          </div>
+        )}
         <FileUpload
           onFileReady={handleFileReady}
           isStreaming={isStreaming}

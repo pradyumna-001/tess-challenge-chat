@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_manager
 from app.db.models import AuditEvent
 from app.db.session import get_db
+from app.services.images import sniff_document_type
 
 router = APIRouter(prefix="/upload", tags=["uploads"])
 
@@ -108,6 +109,24 @@ async def upload_file(
         raise HTTPException(
             status_code=413,
             detail="Arquivo muito grande. Limite: 10 MB.",
+        )
+
+    # Magic-byte sniffing: the declared content type is client-controlled,
+    # so a renamed text file must not pass as an image or PDF.
+    declared = "image/jpeg" if content_type == "image/jpg" else content_type
+    if sniff_document_type(payload) != declared:
+        await _audit_upload(
+            db,
+            request,
+            str(current_user.id),
+            content_type=content_type,
+            size_bytes=size_bytes,
+            succeeded=False,
+            error_message="content does not match declared type",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="O conteúdo do arquivo não corresponde ao tipo declarado. Envie uma imagem (PNG/JPG/WEBP/GIF) ou PDF válido.",
         )
 
     upload_id = str(uuid.uuid4())

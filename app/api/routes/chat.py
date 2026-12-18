@@ -41,9 +41,14 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.graph.checkpointer import build_state
-from app.graph.nodes import TOOLS, llm_stream, tool_execute
+from app.graph.nodes import TOOLS, VISION_SYSTEM_PROMPT, llm_stream, tool_execute
 from app.graph.state import AgentState
 from app.services import credits
+from app.services.images import (
+    ImageValidationError,
+    ValidatedImage,
+    validate_image_data_url,
+)
 from app.services.title import provisional_title, schedule_title_after_first_reply
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -55,8 +60,21 @@ _SSE_HEADERS = {
 }
 
 
+class ImageIn(BaseModel):
+    data_url: str
+    filename: str | None = None
+
+
 class MessageIn(BaseModel):
+    # content stays a required field (it may be "" for an image-only
+    # message; the route rejects empty text with no image).
     content: str
+    image: ImageIn | None = None
+
+
+# Sent as the text of an image-only message so the turn (and its history
+# replay) always carries a legible request next to the image.
+DEFAULT_IMAGE_PROMPT = "Descreva o que é visível nesta imagem."
 
 
 class ConversationOut(BaseModel):
@@ -121,7 +139,11 @@ async def _next_order(db: AsyncSession, conversation_id: str) -> int:
 
 
 async def _save_message(
-    db: AsyncSession, conversation_id: str, role: str, content: str
+    db: AsyncSession,
+    conversation_id: str,
+    role: str,
+    content: str,
+    image: ValidatedImage | None = None,
 ) -> Message:
     order = await _next_order(db, conversation_id)
     msg = Message(
@@ -130,10 +152,25 @@ async def _save_message(
         order_number=order,
     )
     # Content lives in MessagePart (text part), not on Message itself
-    # (see app/db/models.py). Cascade saves the part with the message.
-    msg.parts = [
-        MessagePart(type="text", content=content, order_index=0)
-    ]
+    # (see app/db/models.py). Cascade saves the parts with the message.
+    # An image turn adds an "image" part holding the validated data URL,
+    # so history replay can render it and follow-up turns can re-send it
+    # to the vision model.
+    parts = [MessagePart(type="text", content=content, order_index=0)]
+    if image is not None:
+        parts.append(
+            MessagePart(
+                type="image",
+                content=image.data_url,
+                content_json={
+                    "content_type": image.content_type,
+                    "size_bytes": image.size_bytes,
+                    "filename": image.filename,
+                },
+                order_index=1,
+            )
+        )
+    msg.parts = parts
     db.add(msg)
     await db.flush()
     return msg
@@ -164,8 +201,16 @@ async def _save_tool_call(
 
 
 async def _load_messages(
-    db: AsyncSession, conversation_id: str
+    db: AsyncSession, conversation_id: str, *, for_replay: bool = False
 ) -> list[dict[str, Any]]:
+    """Load persisted messages for the LLM or for the history replay.
+
+    LLM shape: ``content`` is a string for text-only messages and an
+    OpenAI content-block list (text + ``image_url``) when the message
+    carries an image part, so vision turns see the image again.
+    Replay shape: ``{role, content, image}`` with the first image data
+    URL (or None), which is what the frontend renders.
+    """
     result = await db.execute(
         select(Message)
         .where(Message.conversation_id == conversation_id)
@@ -174,13 +219,31 @@ async def _load_messages(
     )
     messages = []
     for m in result.scalars().all():
-        # Content lives in MessagePart text parts; join them for replay.
-        text_parts = [
-            p.content
-            for p in (m.parts or [])
-            if p.type == "text" and p.content
-        ]
-        messages.append({"role": m.role, "content": "\n".join(text_parts)})
+        parts = list(m.parts or [])
+        # Content lives in MessagePart parts; join text parts for replay.
+        text = "\n".join(
+            p.content for p in parts if p.type == "text" and p.content
+        )
+        images = [p.content for p in parts if p.type == "image" and p.content]
+        if for_replay:
+            messages.append(
+                {
+                    "role": m.role,
+                    "content": text,
+                    "image": images[0] if images else None,
+                }
+            )
+        elif images:
+            blocks: list[dict[str, Any]] = []
+            if text:
+                blocks.append({"type": "text", "text": text})
+            for data_url in images:
+                blocks.append(
+                    {"type": "image_url", "image_url": {"url": data_url}}
+                )
+            messages.append({"role": m.role, "content": blocks})
+        else:
+            messages.append({"role": m.role, "content": text})
     return messages
 
 
@@ -199,6 +262,9 @@ async def _audit(
     error_message: str | None = None,
     tokens_used: int | None = None,
     tool_name: str | None = None,
+    cost_cents: int | None = None,
+    model: str | None = None,
+    event_metadata: dict[str, Any] | None = None,
 ):
     """Append an audit event (append-only ledger, M2-04 taxonomy)."""
     db.add(
@@ -211,6 +277,9 @@ async def _audit(
             error_message=error_message,
             tokens_used=tokens_used,
             tool_name=tool_name,
+            cost_cents=cost_cents,
+            model=model,
+            event_metadata=event_metadata,
         )
     )
 
@@ -233,17 +302,53 @@ async def send_message(
     user_id = str(current_user.id)
     is_new = conversation_id == "new"
 
+    # Validate the attached image before touching the conversation, so a
+    # rejected image fails legibly (400) without persisting a broken turn.
+    # The rejection is still audited as a failed image_analyzed.
+    image: ValidatedImage | None = None
+    if body.image is not None:
+        try:
+            image = validate_image_data_url(
+                body.image.data_url, filename=body.image.filename
+            )
+        except ImageValidationError as exc:
+            await _audit(
+                db,
+                "image_analyzed",
+                None if is_new else conversation_id,
+                user_id,
+                correlation_id,
+                status_value="failed",
+                error_message=str(exc),
+            )
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+            ) from exc
+
+    # Named message_content, not content: the nested event_stream uses
+    # its own local `content` for tool results, and a same-named outer
+    # variable would be shadowed into an UnboundLocalError there.
+    message_content = body.content.strip()
+    if not message_content and image is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mensagem vazia. Escreva algo ou anexe uma imagem.",
+        )
+    if not message_content:
+        message_content = DEFAULT_IMAGE_PROMPT
+
     # Provisional title derived from the user message, set immediately so
     # the list never shows "Conversa sem título" (issue #67, M5-15).
     # Computed for every send: _ensure_conversation applies it only when
     # the conversation still has no title, which covers conversations
     # pre-created via POST /conversations (the UI flow, issue #99).
-    prov_title = provisional_title(body.content)
+    prov_title = provisional_title(message_content)
 
     conv_id = await _ensure_conversation(db, user_id, conversation_id, prov_title)
 
     # Persist the user's message before generation (never lost on failure).
-    await _save_message(db, conv_id, "user", body.content)
+    await _save_message(db, conv_id, "user", message_content, image=image)
 
     # Audit: new conversation + user message sent.
     if is_new:
@@ -259,12 +364,21 @@ async def send_message(
     # pre-creates conversations, so the "new" path never happens in
     # practice and auto-title never fired (issue #99).
     is_first_exchange = len(history) <= 1
+    # A turn is a vision turn when it carries an image now or the history
+    # already holds one (follow-ups about the image must reach a VLM too).
+    has_image = image is not None or any(
+        isinstance(m.get("content"), list) for m in history
+    )
+    turn_model = settings.NVIDIA_VISION_MODEL if has_image else settings.NVIDIA_MODEL
+
     state: AgentState = build_state(
         conversation_id=conv_id,
         user_id=user_id,
         correlation_id=correlation_id or "",
         messages=history,
-        user_message=body.content,
+        # On vision turns the persisted history already carries the text +
+        # image blocks; appending the text again would duplicate it.
+        user_message=None if has_image else message_content,
     )
 
     async def event_stream() -> AsyncGenerator[str, None]:
@@ -293,6 +407,17 @@ async def send_message(
                 status_value="failed",
                 error_message="credit_cap_reached",
             )
+            if has_image:
+                await _audit(
+                    db,
+                    "image_analyzed",
+                    conv_id,
+                    user_id,
+                    correlation_id,
+                    status_value="failed",
+                    error_message="credit_cap_reached",
+                    model=turn_model,
+                )
             await db.commit()
             yield _sse(
                 "error",
@@ -310,7 +435,15 @@ async def send_message(
             # First LLM pass: stream tokens and collect any tool_calls the
             # LLM requests (M3 tool loop).
             tool_calls: list[dict[str, Any]] = []
-            async for delta, accumulated, calls in llm_stream(state, tools=TOOLS):
+            # Vision turns run on the VLM with the vision prompt and no
+            # tools: the image is the subject of the turn, and mixing
+            # tool calls into an image analysis would blur its audit.
+            async for delta, accumulated, calls in llm_stream(
+                state,
+                tools=None if has_image else TOOLS,
+                model=turn_model,
+                system_prompt=VISION_SYSTEM_PROMPT if has_image else None,
+            ):
                 full_response = accumulated
                 tool_calls = calls or []
                 yield _sse("token", delta)
@@ -423,7 +556,7 @@ async def send_message(
                 schedule_title_after_first_reply(
                     conversation_id=conv_id,
                     user_id=user_id,
-                    user_message=body.content,
+                    user_message=message_content,
                     assistant_message=full_response,
                     correlation_id=correlation_id or "",
                 )
@@ -440,7 +573,7 @@ async def send_message(
                 correlation_id=correlation_id or turn_key,
                 turn_key=turn_key,
                 tokens_used=total_tokens or None,
-                model=settings.NVIDIA_MODEL,
+                model=turn_model,
                 tool_names=[
                     tr.get("tool_name")
                     for tr in (state.get("tool_results") or [])
@@ -461,6 +594,29 @@ async def send_message(
                 tokens_used=total_tokens or None,
             )
             await db.commit()
+
+        if has_image:
+            await _audit(
+                db,
+                "image_analyzed",
+                conv_id,
+                user_id,
+                correlation_id,
+                status_value="failed" if error else "succeeded",
+                error_message=error,
+                tokens_used=total_tokens or None,
+                cost_cents=credits.actual_cost_cents(total_tokens or None),
+                model=turn_model,
+                event_metadata=(
+                    {
+                        "content_type": image.content_type,
+                        "size_bytes": image.size_bytes,
+                        "filename": image.filename,
+                    }
+                    if image is not None
+                    else {"source": "history"}
+                ),
+            )
 
         await _audit(
             db,
@@ -492,7 +648,7 @@ async def stream_conversation(
 ):
     """SSE replay of a conversation's persisted messages (history)."""
     conv_id = await _ensure_conversation(db, str(current_user.id), conversation_id)
-    messages = await _load_messages(db, conv_id)
+    messages = await _load_messages(db, conv_id, for_replay=True)
 
     async def event_stream() -> AsyncGenerator[str, None]:
         for msg in messages:

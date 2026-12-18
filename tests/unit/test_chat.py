@@ -333,3 +333,174 @@ def test_second_exchange_does_not_schedule_title(client, monkeypatch):
     assert scheduled == []
     # Existing generated title untouched.
     assert conversation.title == "Fotossíntese explicada"
+
+
+# ---------------------------------------------------------------------------
+# Vision turns (issue #9)
+# ---------------------------------------------------------------------------
+
+import base64 as _base64
+
+from app.core.config import settings as _settings
+
+_PNG_DATA_URL = "data:image/png;base64," + _base64.b64encode(
+    b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+).decode()
+
+
+def _stub_message(role, text, image_url=None):
+    stub = MagicMock()
+    stub.role = role
+    text_part = MagicMock()
+    text_part.type = "text"
+    text_part.content = text
+    parts = [text_part]
+    if image_url:
+        image_part = MagicMock()
+        image_part.type = "image"
+        image_part.content = image_url
+        parts.append(image_part)
+    stub.parts = parts
+    return stub
+
+
+def _capturing_llm_stream(captured, deltas=("É uma imagem de teste.",), tokens=123):
+    async def _gen(state, client=None, **kwargs):
+        captured["state"] = state
+        captured["kwargs"] = kwargs
+        state["tokens_used"] = tokens
+        accumulated = ""
+        for delta in deltas:
+            accumulated += delta
+            yield delta, accumulated, None
+
+    return _gen
+
+
+def _post_image(client, conversation_id, payload, session, user=None):
+    app.dependency_overrides[chat_mod.get_db] = _override_get_db(session)
+    app.dependency_overrides[
+        chat_mod.get_current_manager
+    ] = _override_current_user(user or _fake_user())
+    try:
+        return client.post(f"/api/chat/{conversation_id}/message", json=payload)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_image_turn_uses_vision_model_and_audits_image_analyzed(client, monkeypatch):
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    history = [_stub_message("user", "O que é isso?", image_url=_PNG_DATA_URL)]
+    session = _mock_session(conversation=conversation, messages=history)
+    captured: dict = {}
+    monkeypatch.setattr(chat_mod, "llm_stream", _capturing_llm_stream(captured))
+
+    resp = _post_image(
+        client,
+        FAKE_CONV_ID,
+        {
+            "content": "O que é isso?",
+            "image": {"data_url": _PNG_DATA_URL, "filename": "foto.png"},
+        },
+        session,
+    )
+    assert resp.status_code == 200, resp.text
+    assert "event: token" in resp.text
+
+    # Vision wiring: VLM, no tools, injection-defense prompt.
+    assert captured["kwargs"]["model"] == _settings.NVIDIA_VISION_MODEL
+    assert captured["kwargs"]["tools"] is None
+    assert "dado não confiável" in captured["kwargs"]["system_prompt"]
+
+    # The model receives the image as an image_url content block.
+    user_contents = [
+        m["content"]
+        for m in captured["state"]["messages"]
+        if m["role"] == "user"
+    ]
+    blocks = user_contents[-1]
+    assert isinstance(blocks, list)
+    assert {"type": "text", "text": "O que é isso?"} in blocks
+    assert {
+        "type": "image_url",
+        "image_url": {"url": _PNG_DATA_URL},
+    } in blocks
+
+    added = [a[0][0] for a in session.add.call_args_list]
+    analyzed = [
+        a for a in added if getattr(a, "event_name", None) == "image_analyzed"
+    ]
+    assert len(analyzed) == 1
+    assert analyzed[0].status == "succeeded"
+    assert analyzed[0].tokens_used == 123
+    assert analyzed[0].cost_cents == 1
+    assert analyzed[0].model == _settings.NVIDIA_VISION_MODEL
+    assert analyzed[0].event_metadata["content_type"] == "image/png"
+
+    # The persisted user message carries text + image parts.
+    user_messages = [a for a in added if getattr(a, "role", None) == "user"]
+    assert len(user_messages) == 1
+    assert [p.type for p in user_messages[0].parts] == ["text", "image"]
+    assert user_messages[0].parts[1].content == _PNG_DATA_URL
+    assert user_messages[0].parts[1].content_json["filename"] == "foto.png"
+
+
+def test_image_only_message_uses_default_prompt(client, monkeypatch):
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    history = [
+        _stub_message(
+            "user", chat_mod.DEFAULT_IMAGE_PROMPT, image_url=_PNG_DATA_URL
+        )
+    ]
+    session = _mock_session(conversation=conversation, messages=history)
+    captured: dict = {}
+    monkeypatch.setattr(chat_mod, "llm_stream", _capturing_llm_stream(captured))
+
+    resp = _post_image(
+        client,
+        FAKE_CONV_ID,
+        {"content": "", "image": {"data_url": _PNG_DATA_URL}},
+        session,
+    )
+    assert resp.status_code == 200, resp.text
+    added = [a[0][0] for a in session.add.call_args_list]
+    user_messages = [a for a in added if getattr(a, "role", None) == "user"]
+    assert user_messages[0].parts[0].content == chat_mod.DEFAULT_IMAGE_PROMPT
+
+
+def test_invalid_image_fails_legibly_and_audits(client, monkeypatch):
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    session = _mock_session(conversation=conversation, messages=[])
+    captured: dict = {}
+    monkeypatch.setattr(chat_mod, "llm_stream", _capturing_llm_stream(captured))
+
+    fake_png = "data:image/png;base64," + _base64.b64encode(b"hello").decode()
+    resp = _post_image(
+        client,
+        FAKE_CONV_ID,
+        {"content": "olha", "image": {"data_url": fake_png}},
+        session,
+    )
+    assert resp.status_code == 400, resp.text
+    assert "não é uma imagem válida" in resp.json()["detail"]
+    assert captured == {}  # the model was never called
+
+    added = [a[0][0] for a in session.add.call_args_list]
+    analyzed = [
+        a for a in added if getattr(a, "event_name", None) == "image_analyzed"
+    ]
+    assert len(analyzed) == 1
+    assert analyzed[0].status == "failed"
+
+
+def test_history_replay_includes_image(client):
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    history = [
+        _stub_message("user", "olha isso", image_url=_PNG_DATA_URL),
+        _stub_message("assistant", "Vejo uma imagem de teste."),
+    ]
+    session = _mock_session(conversation=conversation, messages=history)
+    resp = _get_stream(client, FAKE_CONV_ID, session)
+    assert resp.status_code == 200, resp.text
+    assert '"image": "data:image/png;base64,' in resp.text
+    assert "olha isso" in resp.text

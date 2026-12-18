@@ -31,7 +31,7 @@ class _FakeLLMStream:
     def __init__(self, scripts):
         self.scripts = list(scripts)
 
-    async def __call__(self, state, client=None, tools=None):
+    async def __call__(self, state, client=None, tools=None, model=None, system_prompt=None):
         for delta, accumulated, tool_calls in self.scripts.pop(0):
             state["tool_calls"] = tool_calls or []
             yield delta, accumulated, tool_calls

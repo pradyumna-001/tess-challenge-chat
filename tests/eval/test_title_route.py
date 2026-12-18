@@ -67,7 +67,7 @@ async def _post_async(db_session, user, content, conv_id="new"):
         app.dependency_overrides.clear()
 
 
-async def _plain_stream(state, client=None, tools=None):
+async def _plain_stream(state, client=None, tools=None, model=None, system_prompt=None):
     yield "Olá, mundo!", "Olá, mundo!", None
 
 

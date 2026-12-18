@@ -48,7 +48,9 @@ class _FakeLLMStream:
         self.scripts = list(scripts)
 
     async def __call__(
-        self, state: dict, client=None, tools=None
+        self, state: dict, client=None, tools=None,
+        model=None,
+        system_prompt=None,
     ):
         script = self.scripts.pop(0)
         for delta, accumulated, tool_calls in script:

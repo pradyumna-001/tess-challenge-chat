@@ -61,7 +61,7 @@ class _FakeLLMStream:
         self.scripts = list(scripts)
         self.inspect = inspect
 
-    async def __call__(self, state, client=None, tools=None):
+    async def __call__(self, state, client=None, tools=None, model=None, system_prompt=None):
         for delta, accumulated, tool_calls in self.scripts.pop(0):
             state["tool_calls"] = tool_calls or []
             if self.inspect is not None:
@@ -349,7 +349,11 @@ class _FakeStreamCompletion:
         self.last_messages: list[dict[str, Any]] | None = None
 
     async def __call__(
-        self, messages: list[dict[str, Any]], client: Any, tools: Any = None
+        self,
+        messages: list[dict[str, Any]],
+        client: Any,
+        tools: Any = None,
+        model: Any = None,
     ):
         self.call_count += 1
         self.last_messages = list(messages)

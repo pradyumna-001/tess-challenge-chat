@@ -244,6 +244,14 @@
   border-bottom-right-radius: var(--radius-sm);
 }
 
+.message__image {
+  display: block;
+  max-width: min(320px, 100%);
+  height: auto;
+  border-radius: var(--radius-md);
+  margin-bottom: var(--space-2);
+}
+
 .message--assistant {
   align-self: flex-start;
   color: var(--color-assistant-text);

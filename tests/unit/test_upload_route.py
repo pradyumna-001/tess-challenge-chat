@@ -32,28 +32,45 @@ def client():
     app.dependency_overrides.clear()
 
 
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"sample-png-content"
+PDF_BYTES = b"%PDF-1.4 sample-pdf-content"
+
+
 @pytest.mark.parametrize(
-    ("filename", "content_type"),
+    ("filename", "content_type", "payload"),
     [
-        ("imagem.png", "image/png"),
-        ("documento.pdf", "application/pdf"),
+        ("imagem.png", "image/png", PNG_BYTES),
+        ("documento.pdf", "application/pdf", PDF_BYTES),
     ],
 )
-def test_upload_accepts_image_or_pdf(client, filename, content_type):
+def test_upload_accepts_image_or_pdf(client, filename, content_type, payload):
     test_client, db = client
     response = test_client.post(
         "/api/upload",
-        files={"file": (filename, b"sample-file-content", content_type)},
+        files={"file": (filename, payload, content_type)},
     )
 
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["filename"] == filename
     assert body["contentType"] == content_type
-    assert body["sizeBytes"] == len(b"sample-file-content")
+    assert body["sizeBytes"] == len(payload)
     assert body["base64"].startswith(f"data:{content_type};base64,")
     assert db.add.called
     assert db.commit.await_count == 1
+
+
+def test_upload_rejects_content_that_does_not_match_declared_type(client):
+    """Magic-byte sniffing: text renamed to .png must fail legibly (issue #9)."""
+    test_client, db = client
+    response = test_client.post(
+        "/api/upload",
+        files={"file": ("falso.png", b"hello, plain text", "image/png")},
+    )
+
+    assert response.status_code == 415
+    assert "não corresponde ao tipo declarado" in response.json()["detail"]
+    assert db.add.called
 
 
 def test_upload_rejects_unsupported_file(client):
