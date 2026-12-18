@@ -2,6 +2,7 @@
 
 from unittest.mock import AsyncMock, MagicMock
 
+import fitz
 import pytest
 from fastapi.testclient import TestClient
 
@@ -33,7 +34,18 @@ def client():
 
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"sample-png-content"
-PDF_BYTES = b"%PDF-1.4 sample-pdf-content"
+
+
+def _real_pdf_bytes() -> bytes:
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Documento PDF valido para upload.")
+    payload = doc.tobytes()
+    doc.close()
+    return payload
+
+
+PDF_BYTES = _real_pdf_bytes()
 
 
 @pytest.mark.parametrize(
@@ -105,3 +117,21 @@ def test_upload_rejects_oversized_file(client):
 
     assert response.status_code == 413
     assert "10 MB" in response.json()["detail"]
+
+
+def test_upload_rejects_corrupt_pdf_and_audits_ingestion_failure(client):
+    """A %PDF header is not enough: corrupt PDFs fail at upload (issue #10)."""
+    test_client, db = client
+    response = test_client.post(
+        "/api/upload",
+        files={"file": ("quebrado.pdf", b"%PDF-1.4 garbage", "application/pdf")},
+    )
+
+    assert response.status_code == 400
+    assert "PDF" in response.json()["detail"]
+    added = [call.args[0] for call in db.add.call_args_list]
+    assert any(
+        getattr(event, "event_name", None) == "document_ingested"
+        and getattr(event, "status", None) == "failed"
+        for event in added
+    )
