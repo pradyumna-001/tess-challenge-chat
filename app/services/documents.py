@@ -32,6 +32,10 @@ MAX_CHUNK_CHARS = 1_800
 MAX_VISUAL_PAGES = 5
 VISUAL_TEXT_THRESHOLD = 40
 MAX_RENDERED_PAGE_BYTES = 2 * 1024 * 1024
+# Cap the rendered page's largest dimension: oversized page images make the
+# vision provider's content-safety screening fail with a transient 503
+# (issue #10 live proof, 18/12/2026); 1024px keeps shapes/text legible.
+MAX_RENDERED_PAGE_DIMENSION = 1024
 
 _STOPWORDS = {
     "a", "ao", "aos", "as", "com", "como", "da", "das", "de", "do", "dos",
@@ -280,7 +284,17 @@ def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf
                     )
                 if len(visual_pages) < MAX_VISUAL_PAGES:
                     png = b""
-                    for zoom in (1.5, 1.0):
+                    rect = getattr(page, "rect", None)
+                    largest_side = max(
+                        float(getattr(rect, "width", 0) or 0),
+                        float(getattr(rect, "height", 0) or 0),
+                    )
+                    base_zoom = 1.5
+                    if largest_side > 0:
+                        base_zoom = min(
+                            1.5, MAX_RENDERED_PAGE_DIMENSION / largest_side
+                        )
+                    for zoom in (base_zoom, base_zoom * 0.7):
                         try:
                             pixmap = page.get_pixmap(
                                 matrix=fitz.Matrix(zoom, zoom), alpha=False

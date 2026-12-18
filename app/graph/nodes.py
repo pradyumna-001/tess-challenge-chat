@@ -10,6 +10,7 @@ The LLM is NVIDIA NIM, reached through its OpenAI-compatible endpoint.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import time
 from typing import Any, AsyncGenerator, Tuple
@@ -140,6 +141,25 @@ DOCUMENT_VISION_SYSTEM_PROMPT = (
 )
 
 
+# One bounded retry for transient provider failures (issue #10): NVIDIA NIM
+# intermittently answers vision turns with 503 "content safety screening is
+# temporarily unavailable" before any token streams. Retrying once, only when
+# nothing was yielded yet, turns that outage blip into a successful turn
+# instead of a failed message; a second failure surfaces legibly as before.
+_TRANSIENT_RETRY_DELAY_SECONDS = 2.0
+
+
+def _is_transient_provider_error(exc: Exception) -> bool:
+    if getattr(exc, "status_code", None) == 503:
+        return True
+    text = str(exc).lower()
+    return (
+        "503" in text
+        or "content safety screening" in text
+        or "temporarily unavailable" in text
+    )
+
+
 async def _stream_completion(
     messages: list[dict[str, Any]],
     client: AsyncOpenAI,
@@ -246,18 +266,31 @@ async def llm_stream(
 
     accumulated = ""
     tool_calls: list[dict[str, Any]] = []
-    async for delta, tokens_used, tool_call_deltas in _stream_completion(
-        messages, openai_client, tools=tools, model=model
-    ):
-        if tokens_used is not None:
-            state["tokens_used"] = tokens_used
-        if delta is None and tool_call_deltas is None:
-            continue
-        accumulated += delta or ""
-        if tool_call_deltas is not None:
-            tool_calls = tool_call_deltas
-        state["tool_calls"] = tool_calls
-        yield delta or "", accumulated, tool_calls
+    yielded_any = False
+    for attempt in range(2):
+        try:
+            async for delta, tokens_used, tool_call_deltas in _stream_completion(
+                messages, openai_client, tools=tools, model=model
+            ):
+                if tokens_used is not None:
+                    state["tokens_used"] = tokens_used
+                if delta is None and tool_call_deltas is None:
+                    continue
+                accumulated += delta or ""
+                if tool_call_deltas is not None:
+                    tool_calls = tool_call_deltas
+                state["tool_calls"] = tool_calls
+                yielded_any = True
+                yield delta or "", accumulated, tool_calls
+            break
+        except Exception as exc:
+            # Retry once only for a transient provider failure that struck
+            # before any token reached the client; a partial stream is never
+            # replayed (it would duplicate visible text).
+            if attempt == 0 and not yielded_any and _is_transient_provider_error(exc):
+                await asyncio.sleep(_TRANSIENT_RETRY_DELAY_SECONDS)
+                continue
+            raise
 
 
 async def llm_reason(state: AgentState) -> AgentState:

@@ -103,3 +103,14 @@ def test_pdf_data_url_rejects_non_pdf_content():
         ingest_pdf_data_url(data_url, filename="falso.pdf")
 
     assert "não é um PDF válido" in str(exc.value)
+
+def test_rendered_visual_page_respects_dimension_cap():
+    ingested = ingest_pdf_bytes(_scanned_pdf_bytes(), filename="scan.pdf")
+
+    data_url = ingested.visual_pages[0].data_url
+    png = base64.b64decode(data_url.split(",", 1)[1])
+    # PNG IHDR: width/height are big-endian uint32 at bytes 16..24.
+    width = int.from_bytes(png[16:20], "big")
+    height = int.from_bytes(png[20:24], "big")
+    assert max(width, height) <= 1024
+    assert width > 0 and height > 0
