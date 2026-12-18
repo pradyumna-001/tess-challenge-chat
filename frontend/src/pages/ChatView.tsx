@@ -370,8 +370,19 @@ export default function ChatView() {
                   ))}
                 </ul>
                 <p className="modal__text" style={{ marginTop: "var(--space-3)" }}>
-                  Total: {auditEvents.reduce((acc, e) => acc + (e.tokens_used ?? 0), 0)} tokens ·{" "}
-                  {auditEvents.reduce((acc, e) => acc + (e.cost_cents ?? 0), 0)}¢
+                  {/* Totals come from credit_settled only: credit_reserved
+                      carries the pre-turn estimate (not spent) and
+                      message_completed repeats the settled token count,
+                      so summing every event double-counts (issue #24). */}
+                  Total:{" "}
+                  {auditEvents
+                    .filter((e) => e.event_name === "credit_settled")
+                    .reduce((acc, e) => acc + (e.tokens_used ?? 0), 0)}{" "}
+                  tokens ·{" "}
+                  {auditEvents
+                    .filter((e) => e.event_name === "credit_settled")
+                    .reduce((acc, e) => acc + (e.cost_cents ?? 0), 0)}
+                  ¢
                 </p>
               </>
             )}

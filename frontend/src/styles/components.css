@@ -788,6 +788,12 @@
   margin-top: var(--space-1);
 }
 
+.form-hint {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+  margin-top: var(--space-1);
+}
+
 .form-input--invalid {
   border-color: var(--color-error);
 }

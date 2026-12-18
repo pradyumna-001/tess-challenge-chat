@@ -63,6 +63,25 @@ describe("App", () => {
     expect(screen.getByText(/entrar — trilha/i)).toBeInTheDocument();
   });
 
+  it("renders a not-found page with a way back for unknown routes", () => {
+    renderAt("/pagina-que-nao-existe");
+    expect(
+      screen.getByText(/página não encontrada — trilha/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /voltar ao início/i })
+    ).toHaveAttribute("href", "/");
+  });
+
+  it("renders the not-found page for unknown routes even with a token", () => {
+    setToken("tok-123");
+    renderAt("/rota/inexistente");
+    expect(
+      screen.getByText(/página não encontrada — trilha/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/entrar — trilha/i)).not.toBeInTheDocument();
+  });
+
   it("shows a visible error after invalid login without triggering an auth redirect", async () => {
     vi.stubGlobal(
       "fetch",
