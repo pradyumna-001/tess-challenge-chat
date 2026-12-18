@@ -1084,7 +1084,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
-  color: var(--color-text);
+  color: var(--color-ink);
   font-size: 0.875em;
   overflow-wrap: anywhere;
 }

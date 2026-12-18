@@ -263,22 +263,32 @@ def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf
                 truncated = True
             total_chars += len(text)
 
-            if len(text.strip()) >= VISUAL_TEXT_THRESHOLD:
+            stripped = text.strip()
+            page_chunks = _chunk_page_text(page_number, text) if stripped else []
+            if len(stripped) >= VISUAL_TEXT_THRESHOLD:
                 text_pages += 1
-                chunks.extend(_chunk_page_text(page_number, text))
-            else:
-                chunks.append(
-                    PdfChunk(
-                        page_number=page_number,
-                        text="[Página visual sem texto extraível]",
+            if page_chunks:
+                chunks.extend(page_chunks)
+            if len(stripped) < VISUAL_TEXT_THRESHOLD:
+                if not page_chunks:
+                    chunks.append(
+                        PdfChunk(
+                            page_number=page_number,
+                            text="[Página visual sem texto extraível]",
+                        )
                     )
-                )
                 if len(visual_pages) < MAX_VISUAL_PAGES:
-                    try:
-                        pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
-                        png = pixmap.tobytes("png")
-                    except Exception:
-                        png = b""
+                    png = b""
+                    for zoom in (1.5, 1.0):
+                        try:
+                            pixmap = page.get_pixmap(
+                                matrix=fitz.Matrix(zoom, zoom), alpha=False
+                            )
+                            png = pixmap.tobytes("png")
+                        except Exception:
+                            png = b""
+                        if png and len(png) <= MAX_RENDERED_PAGE_BYTES:
+                            break
                     if png and len(png) <= MAX_RENDERED_PAGE_BYTES:
                         visual_pages.append(
                             VisualPage(
@@ -291,6 +301,8 @@ def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf
                         )
                     else:
                         truncated = True
+                else:
+                    truncated = True
             if total_chars >= MAX_TOTAL_TEXT_CHARS:
                 truncated = True
                 break

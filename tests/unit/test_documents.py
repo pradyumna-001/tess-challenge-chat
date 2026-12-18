@@ -73,6 +73,13 @@ def test_rank_chunks_selects_page_three_and_excerpt():
     assert "TRILHA-310" in ranked[0].excerpt
 
 
+def test_short_text_page_keeps_text_and_renders_visual_page():
+    ingested = ingest_pdf_bytes(_pdf_bytes(["Codigo: ABC-123"]), filename="curto.pdf")
+
+    assert ingested.visual_page_numbers == [1]
+    assert any("ABC-123" in chunk.text for chunk in ingested.chunks)
+
+
 def test_ingest_scanned_pdf_renders_visual_page():
     ingested = ingest_pdf_bytes(_scanned_pdf_bytes(), filename="scan.pdf")
 
