@@ -756,3 +756,44 @@ def test_load_document_context_ranks_chunks_and_visual_pages():
     assert visual_pages == [
         {"filename": "scan.pdf", "page_number": 1, "data_url": _PNG_DATA_URL}
     ]
+
+
+# --- Web search citation/fallback (issue #6) ---------------------------------
+
+
+def test_web_citation_footer_appends_missing_source_url():
+    tool_results = [
+        {
+            "tool_name": "web_search",
+            "error": None,
+            "sources": [{"title": "Fonte", "url": "https://example.com/fonte"}],
+        }
+    ]
+
+    footer = chat_mod._web_citation_footer(tool_results, "A resposta é 42.")
+    assert "https://example.com/fonte" in footer
+    assert "Fonte" in footer
+
+    already_cited = chat_mod._web_citation_footer(
+        tool_results, "Segundo https://example.com/fonte, é 42."
+    )
+    assert already_cited == ""
+
+
+def test_web_failure_note_only_when_answer_hides_failure():
+    tool_results = [
+        {
+            "tool_name": "web_search",
+            "error": "tavily request timed out after 15s",
+            "error_type": "tool_timeout",
+        }
+    ]
+
+    note = chat_mod._web_failure_note(tool_results, "A resposta atual é 42.")
+    assert "tempo limite" in note
+    assert "não foi fundamentada em fontes atuais" in note
+
+    acknowledged = chat_mod._web_failure_note(
+        tool_results, "Não consegui buscar agora; sem fontes atuais, não afirmo."
+    )
+    assert acknowledged == ""

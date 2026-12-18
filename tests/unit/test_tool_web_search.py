@@ -186,3 +186,48 @@ async def test_web_search_input_schema_validation():
         WebSearchInput(query="q", max_results=0)
     with pytest.raises(ValidationError):
         WebSearchInput(query="q", max_results=11)
+
+
+@pytest.mark.asyncio
+async def test_web_search_invalid_json_is_provider_error():
+    """A 200 with a non-JSON body is a typed provider error, not a crash."""
+
+    class _BadJsonResponse(_FakeResponse):
+        def json(self):
+            raise ValueError("not json")
+
+    client = _FakeClient(_BadJsonResponse(200, {}))
+    output = await web_search("query", max_results=5, client=client)
+
+    assert output.error_type == "tool_provider_error"
+    assert "invalid JSON" in (output.error or "")
+
+
+@pytest.mark.asyncio
+async def test_web_search_total_content_cap_across_results():
+    """The 50k cap applies to the whole response, not per result."""
+    client = _make_client(
+        {
+            "results": [
+                {"title": "A", "url": "https://example.com/a", "content": "a" * 40_000},
+                {"title": "B", "url": "https://example.com/b", "content": "b" * 40_000},
+            ]
+        }
+    )
+    output = await web_search("query", max_results=5, client=client)
+
+    total = sum(len(r.content) for r in output.results)
+    assert total <= 50_000 + len(" … [truncated]")
+    assert output.results[1].content.endswith(" … [truncated]")
+
+
+@pytest.mark.asyncio
+async def test_web_search_skips_results_without_url():
+    """Citation-grade output requires a URL; URL-less results are dropped."""
+    client = _make_client(
+        {"results": [{"title": "No URL", "url": "", "content": "orphan"}]}
+    )
+    output = await web_search("query", max_results=5, client=client)
+
+    assert output.error_type == "tool_no_results"
+    assert output.results == []

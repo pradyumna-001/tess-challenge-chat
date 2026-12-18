@@ -48,6 +48,7 @@ from app.graph.nodes import (
     DOCUMENT_VISION_SYSTEM_PROMPT,
     TOOLS,
     VISION_SYSTEM_PROMPT,
+    WEB_SEARCH_ANSWER_SYSTEM_PROMPT,
     llm_stream,
     tool_execute,
 )
@@ -251,6 +252,7 @@ async def _save_tool_call(
                 "content": tool_result.get("content"),
                 "source_url": tool_result.get("source_url"),
                 "title": tool_result.get("title"),
+                "sources": tool_result.get("sources") or [],
             },
             status="failed" if tool_result.get("error") else "succeeded",
             error_message=tool_result.get("error"),
@@ -472,6 +474,83 @@ def _document_citation_footer(
     if not lines:
         return ""
     return "\n\nFontes do documento:\n" + "\n".join(lines)
+
+
+def _web_sources_from_tool_results(
+    tool_results: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """Collect deduped web sources (title + URL) from tool results."""
+    sources: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for result in tool_results:
+        if result.get("tool_name") not in {"web_search", "web_scrape"}:
+            continue
+        candidates = result.get("sources") or []
+        if not candidates and result.get("source_url"):
+            candidates = [
+                {
+                    "title": result.get("title") or result.get("source_url"),
+                    "url": result.get("source_url"),
+                }
+            ]
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            url = str(candidate.get("url") or "").strip()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            sources.append(
+                {"title": str(candidate.get("title") or url), "url": url}
+            )
+    return sources
+
+
+def _web_citation_footer(
+    tool_results: list[dict[str, Any]], full_response: str
+) -> str:
+    """Append source URLs when a web-grounded answer omitted them."""
+    sources = _web_sources_from_tool_results(tool_results)
+    if not sources:
+        return ""
+    if any(source["url"] in full_response for source in sources):
+        return ""
+    lines = [f"- {source['title']} ({source['url']})" for source in sources]
+    return "\n\nFontes:\n" + "\n".join(lines)
+
+
+def _web_failure_note(
+    tool_results: list[dict[str, Any]], full_response: str
+) -> str:
+    """Legible fallback note when web search failed and the answer hides it."""
+    failed = [
+        result
+        for result in tool_results
+        if result.get("tool_name") == "web_search" and result.get("error")
+    ]
+    if not failed:
+        return ""
+    lowered = full_response.lower()
+    acknowledged = (
+        ("busca" in lowered and ("falh" in lowered or "não foi possível" in lowered or "nao foi possivel" in lowered or "não consegui" in lowered or "nao consegui" in lowered))
+        or ("search" in lowered and ("could not" in lowered or "failed" in lowered or "unable" in lowered))
+        or "sem fontes atuais" in lowered
+    )
+    if acknowledged:
+        return ""
+    error_type = str(failed[0].get("error_type") or "")
+    if error_type == "tool_timeout":
+        reason = "a busca na web excedeu o tempo limite"
+    elif error_type == "tool_no_results":
+        reason = "a busca na web não retornou resultados"
+    elif error_type == "tool_configuration_error":
+        reason = "a busca na web não está configurada"
+    else:
+        reason = "a busca na web falhou"
+    return (
+        f"\n\nObservação: {reason}; esta resposta não foi fundamentada "
+        "em fontes atuais."
+    )
 
 
 def _sse(event: str, data: Any) -> str:
@@ -705,6 +784,7 @@ async def send_message(
         full_response = ""
         error: str | None = None
         total_tokens = 0
+        tool_results: list[dict[str, Any]] = []
 
         # Credit cap gate (ADR 013): reserve before any provider call.
         # A refused reserve blocks the turn with a legible SSE error and
@@ -851,14 +931,44 @@ async def send_message(
                 # Second LLM pass: incorporate tool results into the final
                 # answer, streaming tokens as they arrive. No tools here — the
                 # model must answer with text (citing the sources), not request
-                # another tool call.
-                async for delta, accumulated, _calls in llm_stream(state):
+                # another tool call. Web turns keep an explicit citation/
+                # fallback prompt on this pass; without it the final answer
+                # could drop the source URLs the tool returned.
+                has_web_result = any(
+                    tr.get("tool_name") in {"web_search", "web_scrape"}
+                    for tr in tool_results
+                )
+                async for delta, accumulated, _calls in llm_stream(
+                    state,
+                    model=turn_model,
+                    system_prompt=(
+                        turn_system_prompt
+                        or (
+                            WEB_SEARCH_ANSWER_SYSTEM_PROMPT
+                            if has_web_result
+                            else None
+                        )
+                    ),
+                ):
                     full_response = accumulated
                     yield _sse("token", delta)
                     await asyncio.sleep(0)
                 total_tokens += state.get("tokens_used") or 0
         except Exception as exc:  # surface as SSE error
             error = f"stream failed: {exc}"
+
+        if not error and tool_results:
+            web_footer = _web_citation_footer(tool_results, full_response)
+            web_note = _web_failure_note(tool_results, full_response)
+            addition = web_footer or web_note
+            if addition:
+                if full_response.strip():
+                    full_response += addition
+                    yield _sse("token", addition)
+                else:
+                    full_response = addition.strip()
+                    yield _sse("token", full_response)
+                await asyncio.sleep(0)
 
         if full_response and not error and has_document_context:
             footer = _document_citation_footer(ranked_chunks, visual_pages)
