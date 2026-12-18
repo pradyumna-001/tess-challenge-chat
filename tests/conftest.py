@@ -282,11 +282,26 @@ def override_current_user(test_user):
 # TEMPORARY CI DIAGNOSTIC (issue #9): Actions logs need sign-in, annotations
 # do not. Emit one ::error:: annotation per failed test so the failing
 # nodeids are visible signed-out. Reverted before merge.
+_DIAG_FAILURES = []
+
+
 def pytest_runtest_logreport(report):
     if report.failed:
-        detail = ""
+        _DIAG_FAILURES.append(report)
+
+
+def pytest_collectreport(report):
+    if report.failed:
+        _DIAG_FAILURES.append(report)
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    for report in _DIAG_FAILURES:
         try:
-            detail = str(report.longrepr).splitlines()[-1][:300]
+            lines = str(report.longrepr).splitlines()
+            detail = " | ".join(lines[-3:])[:500]
         except Exception:
-            pass
-        print(f"::error::FAILED {report.nodeid} :: {detail}", flush=True)
+            detail = ""
+        terminalreporter.write_line(
+            f"::error::FAILED {report.nodeid} :: {detail}"
+        )
