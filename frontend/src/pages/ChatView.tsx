@@ -98,15 +98,19 @@ export default function ChatView() {
     setAttachedFiles((prev) => prev.filter((f) => f.id !== id));
   };
 
-  // The first attached image travels structurally (vision, issue #9);
-  // every other attachment keeps the textual note (PDFs land in #10).
+  // The first attached image travels structurally (vision, issue #9) and
+  // the first attached PDF travels structurally (issue #10); extra
+  // attachments keep the textual note.
   const firstImage = attachedFiles.find((f) =>
     f.contentType.startsWith("image/")
+  );
+  const firstPdf = attachedFiles.find(
+    (f) => f.contentType === "application/pdf"
   );
 
   const buildMessageContent = (): string => {
     const attachments = attachedFiles
-      .filter((f) => f !== firstImage)
+      .filter((f) => f !== firstImage && f !== firstPdf)
       .map((f) => `[Anexo: ${f.filename} (${f.contentType})]`)
       .join(" ");
     return `${attachments} ${draft}`.trim() || draft;
@@ -187,8 +191,11 @@ export default function ChatView() {
     const image = firstImage
       ? { data_url: firstImage.base64, filename: firstImage.filename }
       : undefined;
-    if ((!content && !image) || isStreaming) return;
-    sendMessage(content, image);
+    const pdfDocument = firstPdf
+      ? { data_url: firstPdf.base64, filename: firstPdf.filename }
+      : undefined;
+    if ((!content && !image && !pdfDocument) || isStreaming) return;
+    sendMessage(content, image, pdfDocument);
     setDraft("");
     // Revoke blob URLs for attached files before clearing state.
     attachedFiles.forEach((f) => {
@@ -484,6 +491,18 @@ export default function ChatView() {
                           alt="Imagem enviada"
                           className="message__image"
                         />
+                      )}
+                      {msg.document && (
+                        <div className="message__document" aria-label="PDF enviado">
+                          <span aria-hidden="true">📄</span>
+                          <span>{msg.document.filename}</span>
+                          {msg.document.page_count ? (
+                            <span>
+                              {msg.document.page_count}{" "}
+                              {msg.document.page_count === 1 ? "página" : "páginas"}
+                            </span>
+                          ) : null}
+                        </div>
                       )}
                       {msg.content && (
                         // User messages: plain text, preserve whitespace

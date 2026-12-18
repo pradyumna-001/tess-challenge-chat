@@ -15,7 +15,12 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChatImageInput, Message, streamChat } from "../api/client";
+import {
+  ChatDocumentInput,
+  ChatImageInput,
+  Message,
+  streamChat,
+} from "../api/client";
 
 export interface UseChatOptions {
   conversationId: string;
@@ -25,8 +30,12 @@ export interface UseChatReturn {
   messages: Message[];
   isStreaming: boolean;
   error: string | null;
-  /** Send a user message (optionally with one image) and stream the assistant response. Aborts any in-flight stream first. */
-  sendMessage: (content: string, image?: ChatImageInput) => Promise<void>;
+  /** Send a user message (optionally with one image and/or one PDF) and stream the assistant response. Aborts any in-flight stream first. */
+  sendMessage: (
+    content: string,
+    image?: ChatImageInput,
+    document?: ChatDocumentInput
+  ) => Promise<void>;
   /** Replace the message list (used to hydrate history on mount). */
   setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
   clearError: () => void;
@@ -78,15 +87,28 @@ export function useChat({
   }, [abortStream]);
 
   const sendMessage = useCallback(
-    async (content: string, image?: ChatImageInput) => {
+    async (
+      content: string,
+      image?: ChatImageInput,
+      pdfDocument?: ChatDocumentInput
+    ) => {
       // Abort any in-flight stream so a new message replaces it instead of
       // being blocked by a stale `isStreaming` guard.
       abortStream();
 
       // Persist-optimistic: show the user message immediately.
-      const userMessage: Message = image
-        ? { role: "user", content, image: image.data_url }
-        : { role: "user", content };
+      const userMessage: Message = {
+        role: "user",
+        content,
+        ...(image ? { image: image.data_url } : {}),
+        ...(pdfDocument
+          ? {
+              document: {
+                filename: pdfDocument.filename ?? "documento.pdf",
+              },
+            }
+          : {}),
+      };
       setMessages((prev) => [...prev, userMessage]);
 
       setLastCancelled(false);
@@ -100,6 +122,7 @@ export function useChat({
         for await (const event of streamChat(conversationId, content, {
           signal: controller.signal,
           image,
+          document: pdfDocument,
         })) {
           // Bail out if this stream was superseded by a newer message or the
           // component unmounted; do not touch state for a stale stream.

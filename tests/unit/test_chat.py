@@ -11,6 +11,8 @@ persistence. Mirrors the mocked-session pattern established in
 """
 
 from types import SimpleNamespace
+
+import fitz
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -504,3 +506,253 @@ def test_history_replay_includes_image(client):
     assert resp.status_code == 200, resp.text
     assert '"image": "data:image/png;base64,' in resp.text
     assert "olha isso" in resp.text
+
+
+# --- PDF in chat (issue #10) -------------------------------------------------
+
+
+def _pdf_data_url(pages):
+    doc = fitz.open()
+    for text in pages:
+        page = doc.new_page()
+        page.insert_text((72, 72), text)
+    payload = doc.tobytes()
+    doc.close()
+    return "data:application/pdf;base64," + _base64.b64encode(payload).decode()
+
+
+def _post_document(client, conversation_id, payload, session, user=None):
+    app.dependency_overrides[chat_mod.get_db] = _override_get_db(session)
+    app.dependency_overrides[
+        chat_mod.get_current_manager
+    ] = _override_current_user(user or _fake_user())
+    try:
+        return client.post(f"/api/chat/{conversation_id}/message", json=payload)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_pdf_turn_ingests_cites_page_and_audits(client, monkeypatch):
+    from app.services.documents import rank_chunks
+
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    session = _mock_session(conversation=conversation, messages=[])
+    captured = {}
+    monkeypatch.setattr(
+        chat_mod,
+        "llm_stream",
+        _capturing_llm_stream(
+            captured, deltas=("O código é TRILHA-310 (p. 3).",), tokens=321
+        ),
+    )
+
+    async def _fake_load_context(db, conv_id, question, *, current_document_id=None):
+        ranked = rank_chunks(
+            [
+                ("contrato.pdf", 1, "Introdução geral do documento."),
+                (
+                    "contrato.pdf",
+                    3,
+                    "O código de verificação é TRILHA-310 e o prazo final é 42 dias.",
+                ),
+            ],
+            question,
+        )
+        return ranked, [], True
+
+    monkeypatch.setattr(chat_mod, "_load_document_context", _fake_load_context)
+
+    resp = _post_document(
+        client,
+        FAKE_CONV_ID,
+        {
+            "content": "Qual é o código de verificação?",
+            "document": {
+                "data_url": _pdf_data_url(
+                    [
+                        "Pagina um sobre introducao geral do documento.",
+                        "Pagina dois sobre prazos secundarios e anexos.",
+                        "Pagina tres: o codigo de verificacao e TRILHA-310 e o prazo final e 42 dias.",
+                    ]
+                ),
+                "filename": "contrato.pdf",
+            },
+        },
+        session,
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert "Fontes do documento:" in resp.text
+    assert "contrato.pdf, p. 3" in resp.text
+    assert "TRILHA-310" in resp.text
+
+    assert captured["kwargs"]["tools"] is None
+    assert captured["kwargs"]["system_prompt"] == chat_mod.DOCUMENT_SYSTEM_PROMPT
+    state_messages = captured["state"]["messages"]
+    context_messages = [
+        m for m in state_messages if "Contexto documental" in str(m.get("content"))
+    ]
+    assert context_messages
+    assert "[contrato.pdf, p. 3]" in context_messages[0]["content"]
+
+    added = [a[0][0] for a in session.add.call_args_list]
+    documents = [a for a in added if a.__class__.__name__ == "Document"]
+    chunks = [a for a in added if a.__class__.__name__ == "DocumentChunk"]
+    assert len(documents) == 1
+    assert documents[0].filename == "contrato.pdf"
+    assert documents[0].page_count == 3
+    assert {c.page_number for c in chunks} == {1, 2, 3}
+    ingested_events = [
+        a for a in added if getattr(a, "event_name", None) == "document_ingested"
+    ]
+    assert len(ingested_events) == 1
+    assert ingested_events[0].status == "succeeded"
+    assert ingested_events[0].event_metadata["page_count"] == 3
+
+    user_messages = [a for a in added if getattr(a, "role", None) == "user"]
+    assert [p.type for p in user_messages[0].parts] == ["text", "document"]
+
+
+def test_scanned_pdf_turn_uses_vision_model_and_page_image(client, monkeypatch):
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    session = _mock_session(conversation=conversation, messages=[])
+    captured = {}
+    monkeypatch.setattr(
+        chat_mod,
+        "llm_stream",
+        _capturing_llm_stream(captured, deltas=("Vejo um círculo azul.",), tokens=222),
+    )
+
+    async def _fake_load_context(db, conv_id, question, *, current_document_id=None):
+        return (
+            [],
+            [
+                {
+                    "filename": "scan.pdf",
+                    "page_number": 1,
+                    "data_url": _PNG_DATA_URL,
+                }
+            ],
+            True,
+        )
+
+    monkeypatch.setattr(chat_mod, "_load_document_context", _fake_load_context)
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.draw_circle(fitz.Point(160, 160), 60, color=(0, 0, 1), fill=(0, 0, 1))
+    payload = doc.tobytes()
+    doc.close()
+    data_url = "data:application/pdf;base64," + _base64.b64encode(payload).decode()
+
+    resp = _post_document(
+        client,
+        FAKE_CONV_ID,
+        {
+            "content": "O que aparece na página escaneada?",
+            "document": {"data_url": data_url, "filename": "scan.pdf"},
+        },
+        session,
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert "scan.pdf, p. 1 — imagem da página" in resp.text
+    assert captured["kwargs"]["model"] == chat_mod.settings.NVIDIA_VISION_MODEL
+    assert captured["kwargs"]["system_prompt"] == chat_mod.DOCUMENT_VISION_SYSTEM_PROMPT
+    context_blocks = [
+        m["content"]
+        for m in captured["state"]["messages"]
+        if isinstance(m.get("content"), list)
+    ]
+    assert any(
+        {"type": "image_url", "image_url": {"url": _PNG_DATA_URL}} in blocks
+        for blocks in context_blocks
+    )
+
+
+def test_invalid_pdf_fails_legibly_and_audits(client, monkeypatch):
+    conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
+    session = _mock_session(conversation=conversation, messages=[])
+    captured = {}
+    monkeypatch.setattr(chat_mod, "llm_stream", _capturing_llm_stream(captured))
+
+    bad_pdf = "data:application/pdf;base64," + _base64.b64encode(
+        b"%PDF-1.4 garbage"
+    ).decode()
+    resp = _post_document(
+        client,
+        FAKE_CONV_ID,
+        {
+            "content": "Leia este PDF",
+            "document": {"data_url": bad_pdf, "filename": "quebrado.pdf"},
+        },
+        session,
+    )
+
+    assert resp.status_code == 400, resp.text
+    assert "PDF" in resp.json()["detail"]
+    added = [a[0][0] for a in session.add.call_args_list]
+    failed = [
+        a
+        for a in added
+        if getattr(a, "event_name", None) == "document_ingested"
+        and getattr(a, "status", None) == "failed"
+    ]
+    assert failed
+    assert captured == {}
+
+
+def test_load_document_context_ranks_chunks_and_visual_pages():
+    import asyncio
+
+    from app.db.models import Document as DocumentModel
+    from app.db.models import MessagePart as MessagePartModel
+
+    document = SimpleNamespace(
+        id="doc-1",
+        filename="contrato.pdf",
+        chunks=[
+            SimpleNamespace(page_number=1, text_content="Introdução geral."),
+            SimpleNamespace(
+                page_number=3,
+                text_content="O código de verificação é TRILHA-310.",
+            ),
+        ],
+    )
+    part = SimpleNamespace(
+        type="document",
+        content="scan.pdf",
+        content_json={
+            "document_id": "doc-2",
+            "filename": "scan.pdf",
+            "visual_pages": [{"page_number": 1, "data_url": _PNG_DATA_URL}],
+        },
+    )
+
+    session = AsyncMock()
+
+    async def _execute(statement, *args, **kwargs):
+        descriptions = getattr(statement, "column_descriptions", [])
+        entity = descriptions[0].get("entity") if descriptions else None
+        result = MagicMock()
+        if entity is DocumentModel:
+            result.scalars.return_value.all.return_value = [document]
+        elif entity is MessagePartModel:
+            result.scalars.return_value.all.return_value = [part]
+        else:
+            result.scalars.return_value.all.return_value = []
+        return result
+
+    session.execute = AsyncMock(side_effect=_execute)
+
+    ranked, visual_pages, has_documents = asyncio.run(
+        chat_mod._load_document_context(
+            session, FAKE_CONV_ID, "Qual é o código de verificação?"
+        )
+    )
+
+    assert has_documents is True
+    assert ranked[0].page_number == 3
+    assert visual_pages == [
+        {"filename": "scan.pdf", "page_number": 1, "data_url": _PNG_DATA_URL}
+    ]
