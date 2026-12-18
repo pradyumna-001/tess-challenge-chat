@@ -10,6 +10,7 @@ import {
   streamChat,
   deleteConversation,
   fetchAudit,
+  uploadFile,
   type SSEEvent,
 } from "../../src/api/client";
 
@@ -21,6 +22,7 @@ vi.mock("../../src/api/client", async (importOriginal) => {
     streamChat: vi.fn(),
     deleteConversation: vi.fn(),
     fetchAudit: vi.fn(),
+    uploadFile: vi.fn(),
   };
 });
 
@@ -53,6 +55,7 @@ beforeEach(() => {
   vi.mocked(streamChat).mockReset();
   vi.mocked(deleteConversation).mockReset();
   vi.mocked(fetchAudit).mockReset();
+  vi.mocked(uploadFile).mockReset();
   vi.spyOn(window, "alert").mockImplementation(() => {});
 });
 
@@ -349,5 +352,94 @@ describe("ChatView audit panel", () => {
       await screen.findByText("Não foi possível carregar a auditoria.")
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /tentar novamente/i })).toBeInTheDocument();
+  });
+});
+
+describe("ChatView vision (issue #9)", () => {
+  it("renders the image attached to a replayed user message", async () => {
+    vi.mocked(fetchHistory).mockImplementation(async function* () {
+      yield {
+        type: "message",
+        data: {
+          role: "user",
+          content: "olha isso",
+          image: "data:image/png;base64,iVBORw0KGgo=",
+        },
+      };
+      yield { type: "done", data: { latency_ms: 0 } };
+    });
+
+    renderChatView();
+    const img = await screen.findByRole("img", { name: "Imagem enviada" });
+    expect(img).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo=");
+    expect(screen.getByText("olha isso")).toBeInTheDocument();
+  });
+
+  it("sends the attached image structurally with the message", async () => {
+    vi.mocked(uploadFile).mockResolvedValue({
+      id: "u1",
+      filename: "foto.png",
+      contentType: "image/png",
+      sizeBytes: 123,
+      base64: "data:image/png;base64,AAA",
+      previewUrl: "",
+    });
+    vi.mocked(streamChat).mockImplementation(async function* () {
+      yield { type: "token", data: "Vejo uma foto." };
+      yield { type: "done", data: { latency_ms: 1 } };
+    });
+
+    const user = userEvent.setup();
+    const { container } = renderChatView();
+    const input = await screen.findByPlaceholderText(/escreva uma mensagem/i);
+
+    const fileInput = container.querySelector('input[type="file"]');
+    expect(fileInput).not.toBeNull();
+    await user.upload(
+      fileInput as HTMLInputElement,
+      new File(["fake-png"], "foto.png", { type: "image/png" })
+    );
+    expect(await screen.findByAltText("foto.png")).toBeInTheDocument();
+
+    await user.type(input, "o que é isso?");
+    await user.click(screen.getByRole("button", { name: "Enviar mensagem" }));
+
+    await waitFor(() => expect(streamChat).toHaveBeenCalledTimes(1));
+    expect(streamChat).toHaveBeenCalledWith(
+      "conv-1",
+      "o que é isso?",
+      expect.objectContaining({
+        image: { data_url: "data:image/png;base64,AAA", filename: "foto.png" },
+      })
+    );
+    expect(
+      await screen.findByRole("img", { name: "Imagem enviada" })
+    ).toHaveAttribute("src", "data:image/png;base64,AAA");
+  });
+
+  it("rejects an image over the 5 MB analysis cap with a legible error", async () => {
+    vi.mocked(uploadFile).mockResolvedValue({
+      id: "u2",
+      filename: "grande.png",
+      contentType: "image/png",
+      sizeBytes: 6 * 1024 * 1024,
+      base64: "data:image/png;base64,AAA",
+      previewUrl: "",
+    });
+
+    const user = userEvent.setup();
+    const { container } = renderChatView();
+    await screen.findByPlaceholderText(/escreva uma mensagem/i);
+
+    const fileInput = container.querySelector('input[type="file"]');
+    await user.upload(
+      fileInput as HTMLInputElement,
+      new File(["fake-png"], "grande.png", { type: "image/png" })
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /imagem muito grande para análise \(máx\. 5 mb\)/i
+    );
+    expect(screen.queryByAltText("grande.png")).not.toBeInTheDocument();
   });
 });

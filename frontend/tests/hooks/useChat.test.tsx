@@ -119,6 +119,38 @@ describe("useChat", () => {
     ]);
   });
 
+  it("passes the image through and shows it on the optimistic user message", async () => {
+    let capturedImage: unknown;
+    vi.mocked(streamChat).mockImplementation(async function* (
+      _cid,
+      _content,
+      options
+    ) {
+      capturedImage = options?.image;
+      yield { type: "token", data: "Vejo uma foto." };
+      yield { type: "done", data: { latency_ms: 10 } };
+    });
+    const { result } = renderHook(() => useChat({ conversationId: "conv-1" }));
+
+    await act(async () => {
+      result.current.sendMessage("o que é isso?", {
+        data_url: "data:image/png;base64,AAA",
+        filename: "foto.png",
+      });
+    });
+
+    await waitFor(() => expect(result.current.isStreaming).toBe(false));
+    expect(capturedImage).toEqual({
+      data_url: "data:image/png;base64,AAA",
+      filename: "foto.png",
+    });
+    expect(result.current.messages[0]).toEqual({
+      role: "user",
+      content: "o que é isso?",
+      image: "data:image/png;base64,AAA",
+    });
+  });
+
   it("sets error and stops streaming on error event", async () => {
     const { result } = await renderUseChat(
       makeAbortableStream(
