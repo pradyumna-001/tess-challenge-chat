@@ -151,6 +151,38 @@ describe("useChat", () => {
     });
   });
 
+  it("passes the PDF through and shows it on the optimistic user message", async () => {
+    let capturedDocument: unknown;
+    vi.mocked(streamChat).mockImplementation(async function* (
+      _cid,
+      _content,
+      options
+    ) {
+      capturedDocument = options?.document;
+      yield { type: "token", data: "Segundo o PDF (p. 3)." };
+      yield { type: "done", data: { latency_ms: 10 } };
+    });
+    const { result } = renderHook(() => useChat({ conversationId: "conv-1" }));
+
+    await act(async () => {
+      result.current.sendMessage("qual é o código?", undefined, {
+        data_url: "data:application/pdf;base64,AAA",
+        filename: "contrato.pdf",
+      });
+    });
+
+    await waitFor(() => expect(result.current.isStreaming).toBe(false));
+    expect(capturedDocument).toEqual({
+      data_url: "data:application/pdf;base64,AAA",
+      filename: "contrato.pdf",
+    });
+    expect(result.current.messages[0]).toEqual({
+      role: "user",
+      content: "qual é o código?",
+      document: { filename: "contrato.pdf" },
+    });
+  });
+
   it("sets error and stops streaming on error event", async () => {
     const { result } = await renderUseChat(
       makeAbortableStream(

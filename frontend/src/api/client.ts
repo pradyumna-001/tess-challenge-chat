@@ -105,15 +105,28 @@ export interface Conversation {
   updated_at: string;
 }
 
+export interface MessageDocument {
+  filename: string;
+  page_count?: number | null;
+}
+
 export interface Message {
   role: string;
   content: string;
   /** Data URL of the image attached to this message (vision, issue #9). */
   image?: string | null;
+  /** PDF attached to this message (issue #10), metadata only on replay. */
+  document?: MessageDocument | null;
 }
 
 /** One image attached to an outgoing chat message (issue #9). */
 export interface ChatImageInput {
+  data_url: string;
+  filename?: string;
+}
+
+/** One PDF attached to an outgoing chat message (issue #10). */
+export interface ChatDocumentInput {
   data_url: string;
   filename?: string;
 }
@@ -314,11 +327,22 @@ export async function createConversation(title?: string): Promise<ConversationCr
 export async function* streamChat(
   conversationId: string,
   content: string,
-  { signal, image }: { signal?: AbortSignal; image?: ChatImageInput } = {}
+  {
+    signal,
+    image,
+    document,
+  }: {
+    signal?: AbortSignal;
+    image?: ChatImageInput;
+    document?: ChatDocumentInput;
+  } = {}
 ): AsyncGenerator<SSEEvent> {
+  const payload: Record<string, unknown> = { content };
+  if (image) payload.image = image;
+  if (document) payload.document = document;
   const response = await apiClient(`/api/chat/${conversationId}/message`, {
     method: "POST",
-    body: jsonBody(image ? { content, image } : { content }),
+    body: jsonBody(payload),
     signal,
   });
 

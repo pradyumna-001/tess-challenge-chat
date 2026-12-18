@@ -443,3 +443,72 @@ describe("ChatView vision (issue #9)", () => {
     expect(screen.queryByAltText("grande.png")).not.toBeInTheDocument();
   });
 });
+
+
+describe("ChatView PDF (issue #10)", () => {
+  it("renders the PDF attached to a replayed user message", async () => {
+    vi.mocked(fetchHistory).mockImplementation(async function* () {
+      yield {
+        type: "message",
+        data: {
+          role: "user",
+          content: "qual é o código?",
+          document: { filename: "contrato.pdf", page_count: 3 },
+        },
+      };
+      yield { type: "done", data: { latency_ms: 0 } };
+    });
+
+    renderChatView();
+
+    expect(await screen.findByLabelText("PDF enviado")).toHaveTextContent(
+      "contrato.pdf"
+    );
+    expect(screen.getByText(/3 páginas/i)).toBeInTheDocument();
+  });
+
+  it("sends the attached PDF structurally with the message", async () => {
+    vi.mocked(uploadFile).mockResolvedValue({
+      id: "u-pdf",
+      filename: "contrato.pdf",
+      contentType: "application/pdf",
+      sizeBytes: 456,
+      base64: "data:application/pdf;base64,AAA",
+      previewUrl: "",
+    });
+    vi.mocked(streamChat).mockImplementation(async function* () {
+      yield { type: "token", data: "O código é TRILHA-310 (p. 3)." };
+      yield { type: "done", data: { latency_ms: 1 } };
+    });
+
+    const user = userEvent.setup();
+    const { container } = renderChatView();
+    const input = await screen.findByPlaceholderText(/escreva uma mensagem/i);
+
+    const fileInput = container.querySelector('input[type="file"]');
+    expect(fileInput).not.toBeNull();
+    await user.upload(
+      fileInput as HTMLInputElement,
+      new File(["fake-pdf"], "contrato.pdf", { type: "application/pdf" })
+    );
+    expect(await screen.findByText("contrato.pdf")).toBeInTheDocument();
+
+    await user.type(input, "qual é o código?");
+    await user.click(screen.getByRole("button", { name: "Enviar mensagem" }));
+
+    await waitFor(() => expect(streamChat).toHaveBeenCalledTimes(1));
+    expect(streamChat).toHaveBeenCalledWith(
+      "conv-1",
+      "qual é o código?",
+      expect.objectContaining({
+        document: {
+          data_url: "data:application/pdf;base64,AAA",
+          filename: "contrato.pdf",
+        },
+      })
+    );
+    expect(await screen.findByLabelText("PDF enviado")).toHaveTextContent(
+      "contrato.pdf"
+    );
+  });
+});

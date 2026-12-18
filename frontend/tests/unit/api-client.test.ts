@@ -189,6 +189,33 @@ describe("streamChat", () => {
     expect((events[2].data as { latency_ms: number }).latency_ms).toBe(120);
   });
 
+  it("sends image and document payloads when provided", async () => {
+    const fetchMock = mockFetch(
+      sseResponse(["event: done\ndata: {\"latency_ms\": 1}\n\n"])
+    );
+
+    for await (const _event of streamChat("conv-1", "oi", {
+      image: { data_url: "data:image/png;base64,AAA", filename: "foto.png" },
+      document: {
+        data_url: "data:application/pdf;base64,BBB",
+        filename: "contrato.pdf",
+      },
+    })) {
+      // drain
+    }
+
+    const call = fetchMock.mock.calls[0];
+    const body = JSON.parse(String(call[1]?.body));
+    expect(body).toEqual({
+      content: "oi",
+      image: { data_url: "data:image/png;base64,AAA", filename: "foto.png" },
+      document: {
+        data_url: "data:application/pdf;base64,BBB",
+        filename: "contrato.pdf",
+      },
+    });
+  });
+
   it("yields an error frame when the stream contains one", async () => {
     const frames = "event: error\ndata: {\"message\": \"timeout\"}\n\n";
     mockFetch(sseResponse([frames]));
