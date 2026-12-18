@@ -11,7 +11,7 @@ persistence. Mirrors the mocked-session pattern established in
 """
 
 import asyncio
-import time
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -352,8 +352,15 @@ def test_provider_timeout_records_failed_completion_and_settles(
     ), added
 
 
-def test_disconnect_records_failed_completion_in_background(client, monkeypatch):
-    """Client disconnect mid-stream still ends the turn exactly once."""
+@pytest.mark.asyncio
+async def test_disconnect_records_failed_completion_in_background(monkeypatch):
+    """Client disconnect mid-stream still ends the turn exactly once.
+
+    Drives the ASGI app directly so the disconnect is deterministic:
+    StreamingResponse polls ``receive`` for ``http.disconnect`` and
+    cancels the body iterator when it arrives (TestClient stream
+    close does not reliably deliver that cancellation).
+    """
     conversation = MagicMock(id=FAKE_CONV_ID, user_id=FAKE_USER_ID)
     session = _mock_session(conversation=conversation, messages=[])
     bg_session = _mock_session(conversation=conversation, messages=[])
@@ -374,28 +381,61 @@ def test_disconnect_records_failed_completion_in_background(client, monkeypatch)
     app.dependency_overrides[
         chat_mod.get_current_manager
     ] = _override_current_user(_fake_user())
+
+    disconnected = asyncio.Event()
+    request_sent = False
+    sent_bodies = []
+
+    async def _receive():
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {
+                "type": "http.request",
+                "body": json.dumps({"content": "hello"}).encode(),
+                "more_body": False,
+            }
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def _send(message):
+        if message["type"] == "http.response.body":
+            body = message.get("body", b"")
+            sent_bodies.append(body)
+            if b"event: token" in body:
+                disconnected.set()
+
+    path = f"/api/chat/{FAKE_CONV_ID}/message"
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"content-type", b"application/json"),
+        ],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+    }
     try:
-        with client.stream(
-            "POST",
-            f"/api/chat/{FAKE_CONV_ID}/message",
-            json={"content": "hello"},
-        ) as resp:
-            assert resp.status_code == 200
-            for chunk in resp.iter_text():
-                if "event: token" in chunk:
-                    break
-        # Exiting the stream context disconnects the client; the
-        # background finalize must now record the completion.
-        deadline = time.time() + 5
+        await asyncio.wait_for(app(scope, _receive, _send), timeout=10)
+        # The background finalize records the completion on its own
+        # session; poll briefly for it.
         completions = []
-        while time.time() < deadline:
+        for _ in range(100):
             completions = _completion_events(bg_session)
             if completions:
                 break
-            time.sleep(0.05)
+            await asyncio.sleep(0.05)
     finally:
         app.dependency_overrides.clear()
 
+    assert any(b"parcial" in body for body in sent_bodies)
     assert len(completions) == 1
     assert completions[0].status == "failed"
     assert completions[0].error_message == "client disconnected"
