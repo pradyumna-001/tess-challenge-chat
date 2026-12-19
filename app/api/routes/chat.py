@@ -837,6 +837,8 @@ async def _audit(
     tool_name: str | None = None,
     cost_cents: int | None = None,
     model: str | None = None,
+    latency_ms: int | None = None,
+    error_code: str | None = None,
     event_metadata: dict[str, Any] | None = None,
 ):
     """Append an audit event (append-only ledger, M2-04 taxonomy)."""
@@ -848,10 +850,12 @@ async def _audit(
             correlation_id=correlation_id or "",
             status=status_value,
             error_message=error_message,
+            error_code=error_code,
             tokens_used=tokens_used,
             tool_name=tool_name,
             cost_cents=cost_cents,
             model=model,
+            latency_ms=latency_ms,
             event_metadata=event_metadata,
         )
     )
@@ -1011,7 +1015,12 @@ async def send_message(
             conv_id,
             user_id,
             correlation_id,
-            event_metadata={"regenerated": True},
+            event_metadata={
+                "regenerated": True,
+                "message_id": str(last_user.id),
+                "role": "user",
+                "chars": len(message_content),
+            },
         )
         await db.commit()
         persisted_document = None
@@ -1036,7 +1045,7 @@ async def send_message(
         )
 
     # Persist the user's message before generation (never lost on failure).
-    await _save_message(
+    saved_user_message = await _save_message(
         db,
         conv_id,
         "user",
@@ -1047,9 +1056,25 @@ async def send_message(
     )
 
     # Audit: new conversation + user message sent + PDF ingestion.
+    # Metadata carries ids/counts only — never message content (#14).
     if is_new:
         await _audit(db, "conversation_created", conv_id, user_id, correlation_id)
-    await _audit(db, "message_sent", conv_id, user_id, correlation_id)
+    await _audit(
+        db,
+        "message_sent",
+        conv_id,
+        user_id,
+        correlation_id,
+        event_metadata={
+            "message_id": str(saved_user_message.id),
+            "role": "user",
+            "chars": len(message_content),
+            "has_image": image is not None,
+            "document_id": str(persisted_document.id)
+            if persisted_document
+            else None,
+        },
+    )
     if ingested_document is not None and persisted_document is not None:
         await _audit(
             db,
@@ -1228,8 +1253,9 @@ async def _stream_turn_response(
                         user_id=user_id,
                         user_message=message_content,
                         assistant_message=full_response,
-                        correlation_id=correlation_id or "",
+                        correlation_id=correlation_id or turn_key,
                     )
+            turn_latency_ms = int((time.perf_counter() - start) * 1000)
             state["tokens_used"] = total_tokens or None
             # Audit records the model that actually served the turn: a
             # vision turn may have fallen back after a transient 503
@@ -1312,6 +1338,7 @@ async def _stream_turn_response(
                     tokens_used=total_tokens or None,
                     cost_cents=credits.actual_cost_cents(total_tokens or None),
                     model=served_model,
+                    latency_ms=turn_latency_ms,
                     event_metadata=(
                         {
                             "content_type": image.content_type,
@@ -1345,6 +1372,7 @@ async def _stream_turn_response(
                     tokens_used=settle_tokens,
                     cost_cents=credits.actual_cost_cents(settle_tokens),
                     model=served_model,
+                    latency_ms=turn_latency_ms,
                     event_metadata={
                         "turn_key": turn_key,
                         "message_id": assistant_message_id,
@@ -1363,8 +1391,11 @@ async def _stream_turn_response(
                 error_message=error,
                 tokens_used=settle_tokens if user_cancelled else total_tokens or None,
                 model=served_model,
+                latency_ms=turn_latency_ms,
                 event_metadata={
                     "turn_key": turn_key,
+                    "message_id": assistant_message_id,
+                    "response_chars": len(full_response),
                     **({"cancelled": True} if user_cancelled else {}),
                     **(
                         {"vision_fallback_used": True, "primary_model": turn_model}
@@ -1408,7 +1439,9 @@ async def _stream_turn_response(
                 correlation_id,
                 status_value="failed",
                 error_message="credit_cap_reached",
-                event_metadata={"turn_key": turn_key},
+                error_code="credit_cap_reached",
+                latency_ms=int((time.perf_counter() - start) * 1000),
+                event_metadata={"turn_key": turn_key, "response_chars": 0},
             )
             if has_image:
                 await _audit(
@@ -1527,6 +1560,7 @@ async def _stream_turn_response(
                             correlation_id,
                             status_value="succeeded",
                             tool_name=tr.get("function", {}).get("name", "unknown"),
+                            event_metadata={"tool_call_id": tr.get("id")},
                         )
                     await db.commit()
 
@@ -1561,9 +1595,11 @@ async def _stream_turn_response(
                                 correlation_id,
                                 status_value="failed",
                                 error_message="generation cancelled by user",
+                                error_code="generation_cancelled",
                                 tool_name=tr.get("function", {}).get(
                                     "name", "unknown"
                                 ),
+                                event_metadata={"tool_call_id": tr.get("id")},
                             )
                         await db.commit()
                         tool_results = []
@@ -1582,7 +1618,17 @@ async def _stream_turn_response(
                             correlation_id,
                             status_value="failed" if tr.get("error") else "succeeded",
                             error_message=tr.get("error"),
+                            error_code=tr.get("error_type"),
                             tool_name=tr.get("tool_name"),
+                            latency_ms=tr.get("latency_ms"),
+                            event_metadata={
+                                "tool_call_id": tr.get("tool_call_id"),
+                                "error_type": tr.get("error_type"),
+                                "content_chars": len(tr.get("content") or ""),
+                                "source_url": tr.get("source_url"),
+                                "title": tr.get("title"),
+                                "sources": tr.get("sources") or [],
+                            },
                         )
                     await db.commit()
 

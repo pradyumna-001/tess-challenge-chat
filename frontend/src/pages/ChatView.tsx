@@ -504,6 +504,7 @@ export default function ChatView() {
                       </div>
                       <div style={{ color: "var(--color-muted)" }}>
                         {new Date(e.created_at).toLocaleString("pt-BR")}
+                        {e.error_code ? ` · ${e.error_code}` : ""}
                         {e.error_message ? ` · ${e.error_message}` : ""}
                       </div>
                       {e.event_name === "conversation_titled" &&
