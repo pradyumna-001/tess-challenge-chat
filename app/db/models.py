@@ -368,6 +368,16 @@ class CompactionSnapshot(Base):
     )
     snapshot_number: Mapped[int] = mapped_column(Integer, nullable=False)
     compacted_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Provenance (ADR 016): facts preserved verbatim and the message
+    # interval this snapshot summarizes. Original messages are never
+    # deleted; context = snapshot + messages after the interval.
+    preserved_facts: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    interval_start_message_id: Mapped[Optional[str]] = mapped_column(
+        String, nullable=True
+    )
+    interval_end_message_id: Mapped[Optional[str]] = mapped_column(
+        String, nullable=True
+    )
     tokens_before: Mapped[int] = mapped_column(BigInteger, nullable=False)
     tokens_after: Mapped[int] = mapped_column(BigInteger, nullable=False)
     messages_before: Mapped[int] = mapped_column(Integer, nullable=False)

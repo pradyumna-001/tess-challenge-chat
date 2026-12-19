@@ -78,6 +78,7 @@ def _mock_session(conversation=None, history=None, last_user=None, later=None):
             "AuditEvent",
             "Document",
             "MessagePart",
+            "CompactionSnapshot",
         }:
             return none_result
         if entity_name == "Message":

@@ -73,6 +73,15 @@ class Settings(BaseSettings):
     # --- Redis ---
     REDIS_URL: str = "redis://localhost:6379/0"
 
+    # --- Compaction (ADR 005/016, issue #12) ---
+    # Hybrid preserve+summarize fires when the estimated context
+    # reaches COMPACTION_TRIGGER_RATIO of the model window. The
+    # window is configurable so the trigger is testable (and the
+    # live probe reproducible) without an 800k-token conversation.
+    COMPACTION_CONTEXT_WINDOW_TOKENS: int = 1_000_000
+    COMPACTION_TRIGGER_RATIO: float = 0.8
+    COMPACTION_KEEP_RECENT_MESSAGES: int = 20
+
     # --- Credits (ADR 008/013) ---
     # Spendable remainder is cap_cents + balance_cents (balance starts at
     # 0 and decreases as credits are spent; see app/services/credits.py).
