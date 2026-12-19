@@ -61,6 +61,7 @@ export default function ChatView() {
     error,
     sendMessage,
     cancelStream,
+    editLastAndRegenerate,
     lastCancelled,
     setMessages,
     clearError,
@@ -71,6 +72,7 @@ export default function ChatView() {
   const [historyNotFound, setHistoryNotFound] = useState(false);
   const [historyRetryTick, setHistoryRetryTick] = useState(0);
   const [draft, setDraft] = useState("");
+  const [editing, setEditing] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState<UploadResult[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
 
@@ -185,8 +187,30 @@ export default function ChatView() {
     setDraft("");
   };
 
+  const lastUserIndex = messages.map((m) => m.role).lastIndexOf("user");
+
+  const handleStartEdit = () => {
+    if (isStreaming || lastUserIndex === -1) return;
+    setDraft(messages[lastUserIndex].content);
+    setEditing(true);
+    setAttachedFiles([]);
+  };
+
+  const handleCancelEdit = () => {
+    setEditing(false);
+    setDraft("");
+  };
+
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (editing) {
+      const content = draft.trim();
+      if (!content || isStreaming) return;
+      setEditing(false);
+      setDraft("");
+      void editLastAndRegenerate(content);
+      return;
+    }
     const content = buildMessageContent();
     const image = firstImage
       ? { data_url: firstImage.base64, filename: firstImage.filename }
@@ -482,7 +506,14 @@ export default function ChatView() {
                   aria-label={msg.role === "user" ? "Sua mensagem" : "Resposta do assistente"}
                 >
                   {msg.role === "assistant" ? (
-                    <MarkdownRenderer content={msg.content} isStreaming={isStreamingMessage} />
+                    <>
+                      <MarkdownRenderer content={msg.content} isStreaming={isStreamingMessage} />
+                      {msg.interrupted && (
+                        <div role="status" style={{ color: "var(--color-muted)", fontSize: "0.875em", marginTop: "var(--space-2)" }}>
+                          Geração interrompida — resposta parcial mantida.
+                        </div>
+                      )}
+                    </>
                   ) : (
                     <>
                       {msg.image && (
@@ -517,12 +548,22 @@ export default function ChatView() {
                           {msg.content}
                         </pre>
                       )}
+                      {i === lastUserIndex && !isStreaming && !editing && (
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--small"
+                          onClick={handleStartEdit}
+                          aria-label="Editar última mensagem"
+                        >
+                          Editar
+                        </button>
+                      )}
                     </>
                   )}
                 </div>
               );
             })}
-            {lastCancelled && !isStreaming && (
+            {lastCancelled && !isStreaming && !messages[messages.length - 1]?.interrupted && (
               <div className="message message--cancelled" role="status" style={{ padding: "var(--space-2) var(--space-4)", color: "var(--color-muted)", fontSize: "0.875em" }}>
                 {messages.length > 0 && messages[messages.length - 1].role === "assistant" && messages[messages.length - 1].content
                   ? "Geração interrompida — a resposta parcial acima foi mantida."
@@ -590,14 +631,23 @@ export default function ChatView() {
         <div className="composer__input-wrapper">
           <input
             type="text"
-            placeholder="Escreva uma mensagem…"
+            placeholder={editing ? "Edite sua mensagem…" : "Escreva uma mensagem…"}
             value={draft}
             onChange={(event) => setDraft(event.currentTarget.value)}
             disabled={isStreaming}
             autoFocus
             className="composer__input"
-            aria-label="Escreva uma mensagem"
+            aria-label={editing ? "Edite sua mensagem" : "Escreva uma mensagem"}
           />
+          {editing && (
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              onClick={handleCancelEdit}
+            >
+              Cancelar edição
+            </button>
+          )}
         </div>
         {isStreaming ? (
           <button
@@ -613,8 +663,8 @@ export default function ChatView() {
         ) : (
           <button
             type="submit"
-            aria-label="Enviar mensagem"
-            disabled={!draft.trim() && attachedFiles.length === 0}
+            aria-label={editing ? "Salvar edição e regenerar" : "Enviar mensagem"}
+            disabled={editing ? !draft.trim() : !draft.trim() && attachedFiles.length === 0}
             className="composer__send"
           >
             <svg className="composer__send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
