@@ -102,6 +102,37 @@ async def test_web_scrape_returns_title_url_content():
 
 
 @pytest.mark.asyncio
+async def test_web_scrape_reads_tavily_raw_content_and_heading_title():
+    """Tavily Extract rows carry ``raw_content`` and no title (#7 live proof).
+
+    Regression for 19/12/2026: reading only ``content`` made every
+    live extraction report "no content extracted for URL". The
+    citation title comes from the markdown H1.
+    """
+    client = _make_client(
+        {
+            "results": [
+                {
+                    "url": "https://example.com/",
+                    "raw_content": "# Example Domain\n\nThis domain is for examples.",
+                }
+            ],
+            "failed_results": [],
+        }
+    )
+    output = await web_scrape("https://example.com/", client=client)
+
+    assert output.error is None
+    assert len(output.results) == 1
+    assert output.results[0].title == "Example Domain"
+    assert "This domain is for examples." in output.results[0].content
+    assert output.source_url == "https://example.com/"
+    assert client.sent is not None
+    assert client.sent["json"]["format"] == "markdown"
+    assert client.sent["json"]["extract_depth"] == "basic"
+
+
+@pytest.mark.asyncio
 async def test_web_scrape_truncates_oversized_content():
     """Content beyond 50k chars is truncated with a notice."""
     long_content = "x" * 60_000

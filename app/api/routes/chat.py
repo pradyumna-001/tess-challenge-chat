@@ -551,6 +551,11 @@ def _web_sources_from_tool_results(
     for result in tool_results:
         if result.get("tool_name") not in {"web_search", "web_scrape"}:
             continue
+        # A failed tool read nothing: its target URL (kept on the
+        # result for the audit trail) must never be cited as a source
+        # (issue #7 live proof, 19/12/2026).
+        if result.get("error"):
+            continue
         candidates = result.get("sources") or []
         if not candidates and result.get("source_url"):
             candidates = [
@@ -633,18 +638,34 @@ def _web_failure_note(
     )
     if acknowledged:
         return ""
+    empty_body = not full_response.strip()
     if failed_scrape:
         error_type = str(failed_scrape[0].get("error_type") or "")
         if error_type == "tool_timeout":
             reason = "a extração da página excedeu o tempo limite"
+            direct_reason = "a extração excedeu o tempo limite"
         elif error_type == "tool_no_results":
             reason = "não foi possível extrair conteúdo da página"
+            direct_reason = "a extração não retornou conteúdo"
         elif error_type == "tool_configuration_error":
             reason = "a extração de páginas não está configurada"
+            direct_reason = "a extração de páginas não está configurada"
         elif error_type == "tool_invalid_input":
             reason = "a URL da página é inválida"
+            direct_reason = "a URL é inválida"
         else:
             reason = "a extração da página falhou"
+            direct_reason = "a extração falhou"
+        if empty_body:
+            # The model produced no body at all (issue #7 live proof):
+            # the failure sentence becomes the answer, never a bare
+            # footer or an "Observação" floating without a body.
+            target = str(failed_scrape[0].get("source_url") or "").strip()
+            page = f"a página {target}" if target else "a página"
+            return (
+                f"Não consegui ler {page}: {direct_reason}. Por isso, "
+                "não vou afirmar o conteúdo dela sem acesso à fonte."
+            )
         return (
             f"\n\nObservação: {reason}; esta resposta não foi fundamentada "
             "no conteúdo da página."
@@ -652,12 +673,21 @@ def _web_failure_note(
     error_type = str(failed_search[0].get("error_type") or "")
     if error_type == "tool_timeout":
         reason = "a busca na web excedeu o tempo limite"
+        direct_reason = "a busca excedeu o tempo limite"
     elif error_type == "tool_no_results":
         reason = "a busca na web não retornou resultados"
+        direct_reason = "a busca não retornou resultados"
     elif error_type == "tool_configuration_error":
         reason = "a busca na web não está configurada"
+        direct_reason = "a busca na web não está configurada"
     else:
         reason = "a busca na web falhou"
+        direct_reason = "a busca falhou"
+    if empty_body:
+        return (
+            f"Não consegui buscar fontes atuais agora: {direct_reason}. "
+            "Por isso, não vou afirmar uma resposta atual sem fonte."
+        )
     return (
         f"\n\nObservação: {reason}; esta resposta não foi fundamentada "
         "em fontes atuais."
@@ -1646,7 +1676,11 @@ async def _stream_turn_response(
                 if not error and not user_cancelled and tool_results:
                     web_footer = _web_citation_footer(tool_results, full_response)
                     web_note = _web_failure_note(tool_results, full_response)
-                    addition = web_footer or web_note
+                    # Note and footer compose: a partial failure (one
+                    # tool failed, another grounded the answer) must
+                    # surface both, and a failed-only turn must never
+                    # degrade to a footer citing an unread page (#7).
+                    addition = web_note + web_footer
                     if addition:
                         if full_response.strip():
                             full_response += addition

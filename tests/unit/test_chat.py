@@ -1004,3 +1004,34 @@ def test_web_scrape_citation_footer_and_failure_note():
         failed, "Não consegui acessar a página agora, então não afirmo."
     )
     assert acknowledged == ""
+
+
+def test_failed_scrape_is_never_cited_and_empty_body_gets_failure_sentence():
+    """#7 live proof regressions: unread pages are not sources, and an
+    empty model body becomes an explicit failure sentence, not a footer."""
+    failed = [
+        {
+            "tool_name": "web_scrape",
+            "error": "no content extracted for URL",
+            "error_type": "tool_no_results",
+            "source_url": "https://example.com/",
+            "title": None,
+        }
+    ]
+
+    assert chat_mod._web_citation_footer(failed, "") == ""
+    note = chat_mod._web_failure_note(failed, "")
+    assert note.startswith("Não consegui ler a página https://example.com/")
+    assert "a extração não retornou conteúdo" in note
+    assert "Fontes:" not in note
+
+    mixed = failed + [
+        {
+            "tool_name": "web_search",
+            "error": None,
+            "sources": [{"title": "Fonte", "url": "https://example.com/fonte"}],
+        }
+    ]
+    footer = chat_mod._web_citation_footer(mixed, "A resposta é 42.")
+    assert "https://example.com/fonte" in footer
+    assert "https://example.com/)" not in footer
