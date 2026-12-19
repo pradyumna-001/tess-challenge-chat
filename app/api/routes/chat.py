@@ -58,6 +58,7 @@ from app.graph.nodes import (
 )
 from app.graph.state import AgentState
 from app.services import compaction, credits
+from app.services import mcp as mcp_service
 from app.services.documents import (
     MAX_VISUAL_PAGES,
     IngestedPdf,
@@ -691,6 +692,55 @@ def _web_failure_note(
     return (
         f"\n\nObservação: {reason}; esta resposta não foi fundamentada "
         "em fontes atuais."
+    )
+
+
+def _mcp_failure_note(
+    tool_results: list[dict[str, Any]], full_response: str
+) -> str:
+    """Legible fallback when an MCP tool was denied/failed (#45).
+
+    A permission denial must read as a denial (not a generic
+    failure), and an MCP outage must degrade visibly instead of
+    letting the model answer as if the tool had run.
+    """
+    failed = [
+        result
+        for result in tool_results
+        if str(result.get("tool_name") or "").startswith("mcp_")
+        and result.get("error")
+    ]
+    if not failed:
+        return ""
+    first = failed[0]
+    tool_name = str(first.get("tool_name") or "mcp")
+    denied = first.get("error_type") == "tool_permission_denied"
+    lowered = full_response.lower()
+    if denied and ("permiss" in lowered or "negad" in lowered or "denied" in lowered):
+        return ""
+    if not denied and (
+        "falh" in lowered or "não consegui" in lowered or "nao consegui" in lowered
+    ):
+        return ""
+    if not full_response.strip():
+        if denied:
+            return (
+                f"Não pude usar a ferramenta MCP {tool_name}: ela foi "
+                "negada pela política de permissões desta conversa."
+            )
+        return (
+            f"Não consegui usar a ferramenta MCP {tool_name} agora; "
+            "o servidor MCP não respondeu como esperado."
+        )
+    if denied:
+        return (
+            f"\n\nObservação: a ferramenta MCP {tool_name} foi negada "
+            "pela política de permissões; esta resposta não usou o "
+            "resultado dela."
+        )
+    return (
+        f"\n\nObservação: a ferramenta MCP {tool_name} falhou; esta "
+        "resposta não foi fundamentada no resultado dela."
     )
 
 
@@ -1505,6 +1555,18 @@ async def _stream_turn_response(
                 # a slow vision call cannot idle-drop the stream) and
                 # collect any tool_calls the LLM requests (M3 tool loop).
                 tool_calls: list[dict[str, Any]] = []
+                # MCP tools (issue #45): enabled registry tools join
+                # the native set; the snapshot carries the permission
+                # gates into tool_execute. Registry sync is
+                # best-effort — an MCP outage exposes no MCP tools
+                # this turn instead of breaking chat.
+                turn_tools = TOOLS
+                if not has_image and not has_document_context:
+                    mcp_schemas, mcp_snapshot = (
+                        await mcp_service.get_chat_mcp_tools(db)
+                    )
+                    state["mcp_registry"] = mcp_snapshot
+                    turn_tools = TOOLS + mcp_schemas
                 # Vision/document turns run without tools: the
                 # attachment is the subject of the turn, and untrusted
                 # image/PDF content must not be able to steer tool
@@ -1512,7 +1574,7 @@ async def _stream_turn_response(
                 first_pass = _stream_with_heartbeats(
                     llm_stream(
                         state,
-                        tools=None if has_image or has_document_context else TOOLS,
+                        tools=None if has_image or has_document_context else turn_tools,
                         model=turn_model,
                         system_prompt=turn_system_prompt,
                     ),
@@ -1612,7 +1674,11 @@ async def _stream_turn_response(
                         await _save_tool_call(db, conv_id, tr)
                         await _audit(
                             db,
-                            "tool_call_succeeded" if not tr.get("error") else "tool_call_failed",
+                            "tool_call_denied"
+                            if tr.get("error_type") == "tool_permission_denied"
+                            else "tool_call_succeeded"
+                            if not tr.get("error")
+                            else "tool_call_failed",
                             conv_id,
                             user_id,
                             correlation_id,
@@ -1683,6 +1749,7 @@ async def _stream_turn_response(
                     # tool returned.
                     has_web_result = any(
                         tr.get("tool_name") in {"web_search", "web_scrape"}
+                        or str(tr.get("tool_name") or "").startswith("mcp_")
                         for tr in tool_results
                     )
                     if not user_cancelled:
@@ -1722,11 +1789,12 @@ async def _stream_turn_response(
                 if not error and not user_cancelled and tool_results:
                     web_footer = _web_citation_footer(tool_results, full_response)
                     web_note = _web_failure_note(tool_results, full_response)
-                    # Note and footer compose: a partial failure (one
+                    mcp_note = _mcp_failure_note(tool_results, full_response)
+                    # Notes and footer compose: a partial failure (one
                     # tool failed, another grounded the answer) must
                     # surface both, and a failed-only turn must never
                     # degrade to a footer citing an unread page (#7).
-                    addition = web_note + web_footer
+                    addition = web_note + mcp_note + web_footer
                     if addition:
                         if full_response.strip():
                             full_response += addition
