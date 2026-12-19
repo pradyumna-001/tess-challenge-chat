@@ -612,7 +612,15 @@ def _web_failure_note(
 
 
 def _sse(event: str, data: Any) -> str:
-    payload = data if isinstance(data, str) else json.dumps(data)
+    """Format one SSE frame with a JSON-encoded payload (issue #65).
+
+    Token deltas are JSON strings (``json.dumps(delta)``), never raw
+    text: a delta containing newlines, a leading space, or text that
+    itself looks like JSON can no longer break frame boundaries or be
+    misparsed by the client. Every frame is exactly one ``data:``
+    line, so the frontend parser needs no raw-continuation heuristics.
+    """
+    payload = json.dumps(data, ensure_ascii=False)
     return f"event: {event}\ndata: {payload}\n\n"
 
 

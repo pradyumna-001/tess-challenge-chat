@@ -73,8 +73,8 @@ async def test_send_message_200_streams_and_persists(
     assert resp.status_code == 200, resp.text
     body = resp.text
 
-    assert "event: token\ndata: Hello " in body
-    assert "event: token\ndata: world!" in body
+    assert "event: token\ndata: \"Hello \"" in body
+    assert "event: token\ndata: \"world!\"" in body
     assert "event: done\ndata:" in body
     assert "event: error" not in body
 
@@ -183,7 +183,7 @@ async def test_send_message_stream_error_audits_failed(
     )
     assert resp.status_code == 200, resp.text
     body = resp.text
-    assert "event: token\ndata: partial " in body
+    assert "event: token\ndata: \"partial \"" in body
     assert "event: error" in body
 
 

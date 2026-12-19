@@ -20,20 +20,23 @@ async function collect(chunks: string[]) {
   return events;
 }
 
-describe("parseSSEStream token deltas with newlines", () => {
-  it("reattaches continuation lines of a raw delta", async () => {
+// Backend contract (issue #65): token deltas are JSON strings
+// (json.dumps(delta)) on exactly one data line, so newlines, leading
+// spaces and JSON-looking text can never break frame boundaries.
+describe("parseSSEStream JSON token deltas", () => {
+  it("parses a JSON string delta", async () => {
     const events = await collect([
-      "event: token\ndata: - primeiro\n- segundo\n\n",
-      "event: done\ndata: {\"latency_ms\": 5}\n\n",
+      'event: token\ndata: "olá\\nmundo"\n\n',
+      'event: done\ndata: {"latency_ms": 5}\n\n',
     ]);
-    expect(events[0]).toEqual({ type: "token", data: "- primeiro\n- segundo" });
+    expect(events[0]).toEqual({ type: "token", data: "olá\nmundo" });
     expect(events[1].type).toBe("done");
   });
 
-  it("keeps a blank line inside a delta instead of flushing early", async () => {
+  it("keeps blank lines and code fences inside a delta", async () => {
     const events = await collect([
-      "event: token\ndata: ```python\ndef soma(a, b):\n\n    return a + b\n```\n\n",
-      "event: done\ndata: {\"latency_ms\": 5}\n\n",
+      'event: token\ndata: "```python\\ndef soma(a, b):\\n\\n    return a + b\\n```"\n\n',
+      'event: done\ndata: {"latency_ms": 5}\n\n',
     ]);
     expect(events[0]).toEqual({
       type: "token",
@@ -41,62 +44,54 @@ describe("parseSSEStream token deltas with newlines", () => {
     });
   });
 
-  it("still parses JSON token payloads", async () => {
+  it("preserves leading spaces and leading newlines in deltas", async () => {
     const events = await collect([
-      'event: token\ndata: "olá\\nmundo"\n\n',
+      'event: token\ndata: " do Brasil"\n\n',
+      'event: token\ndata: "\\n- Aumenta a disposição"\n\n',
     ]);
-    expect(events[0]).toEqual({ type: "token", data: "olá\nmundo" });
-  });
-
-  it("preserves leading spaces in deltas", async () => {
-    const events = await collect(["event: token\ndata:  do Brasil\n\n"]);
     expect(events[0]).toEqual({ type: "token", data: " do Brasil" });
+    expect(events[1]).toEqual({
+      type: "token",
+      data: "\n- Aumenta a disposição",
+    });
   });
-});
 
-describe("parseSSEStream deltas starting with newlines", () => {
-  it("keeps continuation lines when the delta starts with a newline", async () => {
+  it("keeps JSON-looking deltas as strings", async () => {
     const events = await collect([
-      "event: token\ndata: \n- Aumenta a disposição\n\n",
-      "event: done\ndata: {\"latency_ms\": 5}\n\n",
+      'event: token\ndata: "42"\n\n',
+      'event: token\ndata: "true"\n\n',
     ]);
-    expect(events[0]).toEqual({ type: "token", data: "\n- Aumenta a disposição" });
+    expect(events[0]).toEqual({ type: "token", data: "42" });
+    expect(events[1]).toEqual({ type: "token", data: "true" });
   });
 
-  it("keeps a delta that is only a newline plus text split across chunks", async () => {
+  it("handles a frame split across network chunks", async () => {
     const events = await collect([
-      "event: token\ndata: ```python\ndef soma(a, b):\n",
-      "    return a + b\n```\n\n",
-      "event: done\ndata: {\"latency_ms\": 5}\n\n",
+      'event: token\ndata: "```python\\ndef soma(a, b):\\n',
+      '    return a + b\\n```"\n\n',
+      'event: done\ndata: {"latency_ms": 5}\n\n',
     ]);
     expect(events[0]).toEqual({
       type: "token",
       data: "```python\ndef soma(a, b):\n    return a + b\n```",
     });
-  });
-});
-
-describe("parseSSEStream blank line at a chunk boundary", () => {
-  it("does not flush early when a chunk ends right after a delta-internal blank line", async () => {
-    const events = await collect([
-      "event: token\ndata: return a + b\n\n",
-      "# Exemplos de uso\nresultado = soma(5, 3)\n\n",
-      "event: done\ndata: {\"latency_ms\": 5}\n\n",
-    ]);
-    expect(events[0]).toEqual({
-      type: "token",
-      data: "return a + b\n\n# Exemplos de uso\nresultado = soma(5, 3)",
-    });
     expect(events[1].type).toBe("done");
   });
 
-  it("still flushes at a real boundary split across chunks", async () => {
+  it("ignores heartbeat comment lines between frames", async () => {
     const events = await collect([
-      "event: token\ndata: olá\n\n",
-      "event: token\ndata: mundo\n\n",
-      "event: done\ndata: {\"latency_ms\": 5}\n\n",
+      'event: token\ndata: "olá"\n\n',
+      ": heartbeat\n\n",
+      'event: token\ndata: "mundo"\n\n',
+      'event: done\ndata: {"latency_ms": 5}\n\n',
     ]);
     expect(events.map((e) => e.type)).toEqual(["token", "token", "done"]);
     expect(events[0]).toEqual({ type: "token", data: "olá" });
+    expect(events[1]).toEqual({ type: "token", data: "mundo" });
+  });
+
+  it("flushes a trailing frame without a terminating blank line", async () => {
+    const events = await collect(['event: token\ndata: "fim"']);
+    expect(events[0]).toEqual({ type: "token", data: "fim" });
   });
 });

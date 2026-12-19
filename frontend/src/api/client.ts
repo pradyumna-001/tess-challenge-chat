@@ -169,27 +169,53 @@ export async function* parseSSEStream(
   let currentEvent = "";
   let currentData = "";
   let hasData = false;
-  let blankPending = false;
 
   const flushFrame = (): SSEEvent | null => {
     if (!currentData && !currentEvent) return null;
-    // A pending blank line that turned out to be the frame boundary left
-    // one provisional newline in the data; the frame's own text excludes it.
-    const rawData =
-      blankPending && currentData.endsWith("\n")
-        ? currentData.slice(0, -1)
-        : currentData;
+    const rawData = currentData;
     const data = tryParseJSON(rawData);
     const event = currentEvent;
     currentEvent = "";
     currentData = "";
     hasData = false;
-    blankPending = false;
-    if (event === "token") return { type: "token", data: data as string };
+    // Token payloads are JSON strings (backend json.dumps, issue #65):
+    // a parsed non-string means the payload was not a token delta, so
+    // fall back to the raw text instead of leaking a number/boolean
+    // into the rendered stream.
+    if (event === "token")
+      return { type: "token", data: typeof data === "string" ? data : rawData };
     if (event === "done") return { type: "done", data: data as { latency_ms: number } };
     if (event === "error") return { type: "error", data: data as { message: string } };
     if (event === "message") return { type: "message", data: data as Message };
     return { type: "unknown", event, data };
+  };
+
+  const processLine = (line: string): SSEEvent | null => {
+    if (line === "") {
+      // Blank line terminates a frame. Token deltas are JSON-encoded
+      // on a single data line (issue #65), so a blank line can never
+      // be delta content — no boundary heuristics needed.
+      return flushFrame();
+    }
+    if (line.startsWith(":")) {
+      // SSE comment line (server heartbeat, issue #10): ignore.
+      return null;
+    }
+    if (line.startsWith("event:")) {
+      currentEvent = line.slice(6).trim();
+      return null;
+    }
+    if (line.startsWith("data:")) {
+      // Remove "data:" prefix and exactly one leading space if present
+      // (per SSE spec). JSON payloads carry their own escaping, so
+      // leading spaces inside deltas survive inside the JSON string.
+      let part = line.slice(5);
+      if (part.startsWith(" ")) part = part.slice(1);
+      currentData = hasData ? currentData + "\n" + part : part;
+      hasData = true;
+    }
+    // Ignore id:, retry:, and other unknown fields.
+    return null;
   };
 
   try {
@@ -203,77 +229,10 @@ export async function* parseSSEStream(
       while (true) {
         const newlineIdx = buffer.indexOf("\n");
         if (newlineIdx === -1) break;
-
         const line = buffer.slice(0, newlineIdx);
         buffer = buffer.slice(newlineIdx + 1);
-
-        if (line === "") {
-          // Empty line terminates an SSE frame — unless it is a blank line
-          // inside a raw token delta. The backend sends token deltas as raw
-          // text (`data: {delta}`), so a delta containing "\n\n" would
-          // otherwise flush early and lose the rest. A real frame boundary
-          // is followed by the next `event:` line (or end of stream). When
-          // the chunk ends exactly at the blank line, the next line is not
-          // known yet: hold the blank as pending and read more before
-          // deciding — flushing here is what intermittently ate chunks
-          // like "# Exemplos" at network-chunk boundaries.
-          const nextLine = buffer.split("\n", 1)[0];
-          const atFrameBoundary =
-            currentEvent !== "token" ||
-            nextLine.startsWith("event:") ||
-            nextLine.startsWith(":") ||
-            (nextLine !== "" && "event:".startsWith(nextLine));
-          if (atFrameBoundary) {
-            const frame = flushFrame();
-            if (frame) yield frame;
-          } else if (buffer === "" && !done) {
-            currentData += "\n";
-            hasData = true;
-            blankPending = true;
-            break;
-          } else {
-            currentData += "\n";
-            hasData = true;
-          }
-        } else if (line.startsWith("event:")) {
-          if (blankPending) {
-            // The pending blank line was a real frame boundary after all.
-            const frame = flushFrame();
-            if (frame) yield frame;
-          }
-          currentEvent = line.slice(6).trim();
-        } else if (line.startsWith("data:")) {
-          blankPending = false;
-          // Remove "data:" prefix and exactly one leading space if present (per SSE spec).
-          // Do NOT use .trim() — it would strip intentional leading spaces in token deltas
-          // (e.g. " do Brasil" -> "do Brasil"), breaking live stream spacing.
-          let part = line.slice(5);
-          if (part.startsWith(" ")) part = part.slice(1);
-          // Track presence with hasData, not truthiness: a delta that
-          // starts with a newline arrives as an empty first part, and
-          // its continuation lines must still attach.
-          currentData = hasData ? currentData + "\n" + part : part;
-          hasData = true;
-        } else if (line.startsWith(":")) {
-          // SSE comment line (server heartbeat, issue #10): never part
-          // of a frame. It only arrives between frames, so a pending
-          // blank line was a real frame boundary — flush it, then
-          // ignore the comment instead of letting it fall into the
-          // raw-token continuation branch below and pollute a delta.
-          if (blankPending) {
-            const frame = flushFrame();
-            if (frame) yield frame;
-          }
-        } else if (currentEvent === "token" && hasData) {
-          blankPending = false;
-          // Continuation line of a raw token delta: the delta itself
-          // contained a newline, so this line arrived without a `data:`
-          // prefix. Reattach it with its newline instead of dropping it —
-          // dropping these lines is what collapsed lists/code blocks in
-          // the live stream while the persisted text stayed correct.
-          currentData += "\n" + line;
-        }
-        // Ignore id:, retry:, and other unknown fields.
+        const frame = processLine(line);
+        if (frame) yield frame;
       }
 
       if (done) break;
@@ -284,28 +243,19 @@ export async function* parseSSEStream(
     while (true) {
       const newlineIdx = buffer.indexOf("\n");
       if (newlineIdx === -1) break;
-
       const line = buffer.slice(0, newlineIdx);
       buffer = buffer.slice(newlineIdx + 1);
-
-      if (line === "") {
-        const frame = flushFrame();
-        if (frame) yield frame;
-      } else if (line.startsWith(":")) {
-        // SSE comment line (server heartbeat, issue #10): ignore.
-      } else if (line.startsWith("event:")) {
-        currentEvent = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        // Remove "data:" prefix and exactly one leading space if present (per SSE spec).
-        // Do NOT use .trim() — it would strip intentional leading spaces in token deltas
-        // (e.g. " do Brasil" -> "do Brasil"), breaking live stream spacing.
-        let part = line.slice(5);
-        if (part.startsWith(" ")) part = part.slice(1);
-        currentData = currentData ? currentData + "\n" + part : part;
-      }
+      const frame = processLine(line);
+      if (frame) yield frame;
     }
 
-    // Yield any trailing frame without a terminating blank line.
+    // Process a final line that arrived without its newline, then
+    // yield any trailing frame without a terminating blank line.
+    if (buffer) {
+      const frame = processLine(buffer);
+      if (frame) yield frame;
+      buffer = "";
+    }
     const frame = flushFrame();
     if (frame) yield frame;
   } finally {

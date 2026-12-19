@@ -171,8 +171,8 @@ def test_send_message_200_streams_token_done(client, monkeypatch):
     resp = _post(client, FAKE_CONV_ID, "hello", session)
     assert resp.status_code == 200, resp.text
     body = resp.text
-    assert "event: token\ndata: Bonjour " in body
-    assert "event: token\ndata: le monde!" in body
+    assert "event: token\ndata: \"Bonjour \"" in body
+    assert "event: token\ndata: \"le monde!\"" in body
     assert "event: done\ndata:" in body
     assert "event: error" not in body
     # Persistence: user msg, assistant msg, message_sent + message_completed
@@ -205,8 +205,8 @@ def test_send_message_persists_usage_in_completion_audit(client, monkeypatch):
     resp = _post(client, FAKE_CONV_ID, "What is Brazil's capital?", session)
 
     assert resp.status_code == 200, resp.text
-    assert "event: token\ndata: A capital " in resp.text
-    assert "event: token\ndata: is Brasilia." in resp.text
+    assert "event: token\ndata: \"A capital \"" in resp.text
+    assert "event: token\ndata: \"is Brasilia.\"" in resp.text
     assert "event: done" in resp.text
     assert "event: error" not in resp.text
 
@@ -275,7 +275,7 @@ def test_send_message_stream_error(client, monkeypatch):
     resp = _post(client, FAKE_CONV_ID, "hello", session)
     assert resp.status_code == 200, resp.text
     body = resp.text
-    assert "event: token\ndata: partial " in body
+    assert "event: token\ndata: \"partial \"" in body
     assert "event: error" in body
     # message_completed audited with status failed.
     added = [a[0][0] for a in session.add.call_args_list]
@@ -314,7 +314,7 @@ def test_heartbeat_emitted_during_slow_stream(client, monkeypatch):
 
     assert resp.status_code == 200, resp.text
     assert ": keepalive" in resp.text
-    assert "event: token\ndata: devagar" in resp.text
+    assert "event: token\ndata: \"devagar\"" in resp.text
     assert "event: done" in resp.text
     completions = _completion_events(session)
     assert len(completions) == 1
