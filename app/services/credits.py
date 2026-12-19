@@ -46,6 +46,35 @@ def available_cents(account: CreditAccount) -> int:
     return account.cap_cents + account.balance_cents
 
 
+@dataclass(frozen=True)
+class BalanceSnapshot:
+    """Credit balance view for the UI (issue #23)."""
+
+    available_cents: int
+    spent_cents: int
+    cap_cents: int
+    currency: str
+    cap_reached: bool
+
+
+async def get_balance(db: AsyncSession, user_id: str) -> BalanceSnapshot:
+    """Current balance snapshot; creates the account on first read.
+
+    ``cap_reached`` mirrors the reserve gate: the remainder cannot
+    cover the per-turn reserve, so the next turn would be refused.
+    """
+    account = await _get_account(db, user_id)
+    await db.commit()
+    available = available_cents(account)
+    return BalanceSnapshot(
+        available_cents=available,
+        spent_cents=-account.balance_cents,
+        cap_cents=account.cap_cents,
+        currency=account.currency,
+        cap_reached=available < settings.CREDIT_RESERVE_CENTS,
+    )
+
+
 def actual_cost_cents(tokens_used: int | None) -> int | None:
     """Price real provider usage in integer cents.
 

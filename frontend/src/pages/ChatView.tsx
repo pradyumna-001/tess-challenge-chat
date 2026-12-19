@@ -9,6 +9,12 @@ import {
   AuditEventItem,
   Message,
   UploadResult,
+  createShare,
+  listShares,
+  revokeShare,
+  fetchCredits,
+  ShareItem,
+  CreditBalance,
 } from "../api/client";
 import LogoutButton from "../components/LogoutButton";
 import { FileUpload } from "../components/FileUpload";
@@ -55,6 +61,85 @@ export default function ChatView() {
     void loadAudit();
   };
 
+  // Sharing (issues #11/#23): create/list/revoke read-only links.
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shares, setShares] = useState<ShareItem[] | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [shareLoading, setShareLoading] = useState(false);
+  const [createdLink, setCreatedLink] = useState<string | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [expiryDays, setExpiryDays] = useState<string>("");
+
+  const loadShares = async () => {
+    if (!conversationId) return;
+    setShareLoading(true);
+    setShareError(null);
+    try {
+      setShares(await listShares(conversationId));
+    } catch {
+      setShareError("Não foi possível carregar os links de compartilhamento.");
+    } finally {
+      setShareLoading(false);
+    }
+  };
+
+  const handleOpenShare = () => {
+    setShareOpen(true);
+    setCreatedLink(null);
+    setLinkCopied(false);
+    void loadShares();
+  };
+
+  const handleCreateShare = async () => {
+    if (!conversationId) return;
+    setShareError(null);
+    try {
+      const days = expiryDays ? Number(expiryDays) : undefined;
+      const created = await createShare(conversationId, days);
+      setCreatedLink(`${window.location.origin}${created.share_path}`);
+      setLinkCopied(false);
+      await loadShares();
+    } catch {
+      setShareError("Não foi possível criar o link de compartilhamento.");
+    }
+  };
+
+  const handleRevokeShare = async (shareId: string) => {
+    setShareError(null);
+    try {
+      await revokeShare(shareId);
+      await loadShares();
+    } catch {
+      setShareError("Não foi possível revogar o link.");
+    }
+  };
+
+  const handleCopyLink = async () => {
+    if (!createdLink) return;
+    try {
+      await navigator.clipboard.writeText(createdLink);
+      setLinkCopied(true);
+    } catch {
+      setLinkCopied(false);
+    }
+  };
+
+  // Credit balance (issue #23): shown in the header, refreshed after
+  // each completed turn so spend is visible as it happens.
+  const [credits, setCredits] = useState<CreditBalance | null>(null);
+
+  const loadCredits = async () => {
+    try {
+      setCredits(await fetchCredits());
+    } catch {
+      // Balance display is best-effort; chat errors surface separately.
+    }
+  };
+
+  useEffect(() => {
+    void loadCredits();
+  }, []);
+
   const {
     messages,
     isStreaming,
@@ -66,6 +151,12 @@ export default function ChatView() {
     setMessages,
     clearError,
   } = useChat({ conversationId: conversationId ?? "" });
+
+  // Refresh the credit balance whenever a turn finishes streaming.
+  useEffect(() => {
+    if (!isStreaming) void loadCredits();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isStreaming]);
 
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -326,6 +417,22 @@ export default function ChatView() {
           ← Conversas
         </button>
         <div className="header__actions">
+          {credits && (
+            <span
+              role="status"
+              aria-label={`Créditos disponíveis: ${credits.available_cents} de ${credits.cap_cents} centavos`}
+              style={{ fontSize: "0.875em", color: credits.cap_reached ? "var(--color-danger, #b3261e)" : "var(--color-muted)" }}
+            >
+              Créditos: {credits.available_cents}¢ / {credits.cap_cents}¢
+            </span>
+          )}
+          <button
+            onClick={handleOpenShare}
+            aria-label="Compartilhar esta conversa"
+            className="btn btn--ghost"
+          >
+            Compartilhar
+          </button>
           <button
             onClick={handleOpenAudit}
             aria-label="Ver auditoria desta conversa"
@@ -356,6 +463,14 @@ export default function ChatView() {
           <button onClick={clearError} aria-label="Fechar erro" className="btn btn--ghost" style={{ marginLeft: "auto" }}>
             Dispensar
           </button>
+        </div>
+      )}
+
+      {credits?.cap_reached && (
+        <div role="alert" className="alert alert--error mb-4">
+          Limite de créditos atingido ({credits.spent_cents}¢ de{" "}
+          {credits.cap_cents}¢ utilizados). Novas mensagens ficarão
+          indisponíveis até o limite ser renovado.
         </div>
       )}
 
@@ -441,6 +556,89 @@ export default function ChatView() {
             )}
             <div className="modal__actions">
               <button onClick={() => setAuditOpen(false)} className="btn btn--ghost">
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {shareOpen && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="share-title">
+          <div className="modal" style={{ maxWidth: "560px", width: "100%", maxHeight: "80vh", overflowY: "auto", textAlign: "left" }}>
+            <h2 id="share-title" className="modal__title">Compartilhar conversa</h2>
+            <p className="modal__text">
+              Quem tiver o link poderá ver esta conversa em modo somente
+              leitura, sem precisar de conta. Você pode revogar o acesso
+              a qualquer momento.
+            </p>
+            {shareError && (
+              <div role="alert" className="alert alert--error mb-4">
+                {shareError}
+              </div>
+            )}
+            <div style={{ display: "flex", gap: "var(--space-2)", alignItems: "center", marginTop: "var(--space-3)" }}>
+              <label htmlFor="share-expiry">Expiração</label>
+              <select
+                id="share-expiry"
+                value={expiryDays}
+                onChange={(e) => setExpiryDays(e.target.value)}
+              >
+                <option value="">Sem expiração</option>
+                <option value="7">7 dias</option>
+                <option value="30">30 dias</option>
+              </select>
+              <button onClick={() => void handleCreateShare()} className="btn btn--primary">
+                Criar link
+              </button>
+            </div>
+            {createdLink && (
+              <div style={{ marginTop: "var(--space-3)" }}>
+                <label htmlFor="share-link">Link criado (mostrado uma única vez)</label>
+                <div style={{ display: "flex", gap: "var(--space-2)", marginTop: "var(--space-1)" }}>
+                  <input
+                    id="share-link"
+                    readOnly
+                    value={createdLink}
+                    style={{ flex: 1 }}
+                    onFocus={(e) => e.target.select()}
+                  />
+                  <button onClick={() => void handleCopyLink()} className="btn btn--ghost">
+                    {linkCopied ? "Copiado" : "Copiar"}
+                  </button>
+                </div>
+              </div>
+            )}
+            {shareLoading && <p className="modal__text">Carregando links…</p>}
+            {!shareLoading && shares !== null && shares.length === 0 && (
+              <p className="modal__text">Nenhum link criado ainda.</p>
+            )}
+            {!shareLoading && shares !== null && shares.length > 0 && (
+              <ul style={{ listStyle: "none", margin: "var(--space-3) 0 0", padding: 0, display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+                {shares.map((s) => (
+                  <li key={s.id} style={{ borderBottom: "1px solid var(--color-border)", paddingBottom: "var(--space-2)", fontSize: "0.875em", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--space-2)" }}>
+                    <span>
+                      Criado em {new Date(s.created_at).toLocaleString("pt-BR")}
+                      {s.expires_at
+                        ? ` · expira em ${new Date(s.expires_at).toLocaleDateString("pt-BR")}`
+                        : " · sem expiração"}
+                      {s.is_revoked ? " · revogado" : " · ativo"}
+                    </span>
+                    {!s.is_revoked && (
+                      <button
+                        onClick={() => void handleRevokeShare(s.id)}
+                        className="btn btn--ghost btn--small"
+                        aria-label="Revogar este link"
+                      >
+                        Revogar
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="modal__actions">
+              <button onClick={() => setShareOpen(false)} className="btn btn--ghost">
                 Fechar
               </button>
             </div>
