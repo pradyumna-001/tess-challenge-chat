@@ -173,8 +173,8 @@ describe("streamChat", () => {
 
   it("yields token and done frames from an SSE stream", async () => {
     const frames =
-      "event: token\ndata: Olá\n\n" +
-      "event: token\ndata: mundo\n\n" +
+      'event: token\ndata: "Olá"\n\n' +
+      'event: token\ndata: "mundo"\n\n' +
       "event: done\ndata: {\"latency_ms\": 120}\n\n";
     mockFetch(sseResponse([frames]));
 
@@ -219,10 +219,10 @@ describe("streamChat", () => {
   it("ignores SSE heartbeat comments between frames (issue #10)", async () => {
     const frames =
       ": keepalive\n\n" +
-      "event: token\ndata: Olá\n\n" +
+      'event: token\ndata: "Olá"\n\n' +
       ": keepalive\n\n" +
       ": keepalive\n\n" +
-      "event: token\ndata: mundo\n\n" +
+      'event: token\ndata: "mundo"\n\n' +
       ": keepalive\n\n" +
       "event: done\ndata: {\"latency_ms\": 900}\n\n";
     mockFetch(sseResponse([frames]));
@@ -238,11 +238,11 @@ describe("streamChat", () => {
   });
 
   it("heartbeat after a token delta with a blank line does not pollute it", async () => {
-    // A raw delta containing "\n\n" leaves the parser holding a pending
-    // blank line; the heartbeat that follows proves the blank was the
-    // frame boundary and must not be appended to the delta text.
+    // Token deltas are JSON strings (issue #65): the "\n\n" inside the
+    // delta is escaped on the wire, and the heartbeat comment after the
+    // frame must not pollute the delta text.
     const frames =
-      "event: token\ndata: linha1\n\nlinha2\n\n" +
+      'event: token\ndata: "linha1\\n\\nlinha2"\n\n' +
       ": keepalive\n\n" +
       "event: done\ndata: {\"latency_ms\": 5}\n\n";
     mockFetch(sseResponse([frames]));
@@ -271,7 +271,7 @@ describe("streamChat", () => {
 
   it("reassembles SSE frames split across multiple chunks", async () => {
     const fullFrames =
-      "event: token\ndata: Hello world\n\n" +
+      'event: token\ndata: "Hello world"\n\n' +
       "event: done\ndata: {\"latency_ms\": 50}\n\n";
 
     // Feed the stream in tiny pieces to exercise the buffer across reader.read() calls.
@@ -306,10 +306,10 @@ describe("streamChat", () => {
     // Backend sends tokens with leading spaces to preserve word boundaries.
     // The parser must NOT trim them away (SSE spec: optional single space after "data:").
     const frames =
-      'event: token\ndata: A capital\n\n' +
-      'event: token\ndata:  do Brasil\n\n' +
-      'event: token\ndata:  é\n\n' +
-      'event: token\ndata:  Brasília\n\n' +
+      'event: token\ndata: "A capital"\n\n' +
+      'event: token\ndata: " do Brasil"\n\n' +
+      'event: token\ndata: " é"\n\n' +
+      'event: token\ndata: " Brasília"\n\n' +
       'event: done\ndata: {"latency_ms": 120}\n\n';
     mockFetch(sseResponse([frames]));
 
@@ -333,8 +333,8 @@ describe("streamChat", () => {
     // SSE spec: "data:<value>" and "data: <value>" are both valid.
     // Our parser should handle both — removing exactly one leading space if present.
     const frames =
-      'event: token\ndata:Hello\n\n' +      // no space after colon
-      'event: token\ndata: world\n\n' +     // with space after colon
+      'event: token\ndata: "Hello"\n\n' +      // no space after colon
+      'event: token\ndata: "world"\n\n' +     // with space after colon
       'event: done\ndata: {"latency_ms": 50}\n\n';
     mockFetch(sseResponse([frames]));
 
@@ -352,10 +352,10 @@ describe("streamChat", () => {
     // Backend sends tokens with leading spaces to preserve word boundaries.
     // The parser must NOT trim them away (SSE spec: optional single space after "data:").
     const frames =
-      'event: token\ndata: A capital\n\n' +
-      'event: token\ndata:  do Brasil\n\n' +
-      'event: token\ndata:  é\n\n' +
-      'event: token\ndata:  Brasília\n\n' +
+      'event: token\ndata: "A capital"\n\n' +
+      'event: token\ndata: " do Brasil"\n\n' +
+      'event: token\ndata: " é"\n\n' +
+      'event: token\ndata: " Brasília"\n\n' +
       "event: done\ndata: {\"latency_ms\": 120}\n\n";
     mockFetch(sseResponse([frames]));
 
@@ -379,8 +379,8 @@ describe("streamChat", () => {
     // SSE spec: "data:<value>" and "data: <value>" are both valid.
     // Our parser should handle both — removing exactly one leading space if present.
     const frames =
-      'event: token\ndata:Hello\n\n' +      // no space after colon
-      'event: token\ndata: world\n\n' +     // with space after colon
+      'event: token\ndata: "Hello"\n\n' +      // no space after colon
+      'event: token\ndata: "world"\n\n' +     // with space after colon
       'event: done\ndata: {"latency_ms": 50}\n\n';
     mockFetch(sseResponse([frames]));
 

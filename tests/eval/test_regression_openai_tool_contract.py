@@ -136,7 +136,7 @@ async def test_plain_question_no_tool_message(db_session, monkeypatch):
     resp = await _post(db_session, monkeypatch, conv.id, "hello", None, user)
     assert resp.status_code == 200, resp.text
     body = resp.text
-    assert "event: token\ndata: Bonjour le monde!" in body
+    assert "event: token\ndata: \"Bonjour le monde!\"" in body
     assert "event: done\ndata:" in body
     assert "event: error" not in body
 
@@ -289,7 +289,7 @@ async def test_second_turn_after_tool_turn_history_replay(db_session, monkeypatc
     resp2 = await _post(db_session, monkeypatch, conv.id, "hello again", None, user)
     assert resp2.status_code == 200, resp2.text
     body2 = resp2.text
-    assert "event: token\ndata: Bonjour le monde!" in body2
+    assert "event: token\ndata: \"Bonjour le monde!\"" in body2
     assert "event: done\ndata:" in body2
     assert "event: error" not in body2
 
@@ -456,7 +456,7 @@ async def test_second_turn_after_search_replay(db_session, monkeypatch):
     resp2 = await _post(db_session, monkeypatch, conv.id, "hello again", None, user)
     body2 = resp2.text
     assert resp2.status_code == 200, body2
-    assert "event: token\ndata: Bonjour le monde!" in body2
+    assert "event: token\ndata: \"Bonjour le monde!\"" in body2
     assert "event: done\ndata:" in body2
     assert "event: error" not in body2
 

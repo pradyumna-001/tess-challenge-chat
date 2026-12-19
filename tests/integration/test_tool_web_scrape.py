@@ -135,8 +135,8 @@ async def test_web_scrape_tool_loop_cites_source(
     body = resp.text
 
     # Streamed tokens from both passes.
-    assert "event: token\ndata: Scraping..." in body
-    assert "event: token\ndata: Based on " in body
+    assert "event: token\ndata: \"Scraping...\"" in body
+    assert "event: token\ndata: \"Based on \"" in body
     assert "event: done\ndata:" in body
     assert "event: error" not in body
 
