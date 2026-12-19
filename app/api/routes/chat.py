@@ -57,7 +57,7 @@ from app.graph.nodes import (
     tool_execute,
 )
 from app.graph.state import AgentState
-from app.services import credits
+from app.services import compaction, credits
 from app.services.documents import (
     MAX_VISUAL_PAGES,
     IngestedPdf,
@@ -1408,6 +1408,35 @@ async def _stream_turn_response(
 
         cancelled = False
         try:
+            # Auto-compaction (issue #12): fold older history into a
+            # snapshot when the estimated context crosses the trigger,
+            # before the provider call. Runs after the reserve so its
+            # tokens settle with the turn; heartbeats keep the SSE
+            # stream alive while the summarizer runs, and a user cancel
+            # aborts it like any other generation phase.
+            compaction_task = asyncio.ensure_future(
+                compaction.maybe_compact(
+                    db,
+                    conversation_id=conv_id,
+                    user_id=user_id,
+                    correlation_id=correlation_id,
+                )
+            )
+            while not compaction_task.done():
+                done, _ = await asyncio.wait({compaction_task}, timeout=15)
+                if cancel_event.is_set():
+                    compaction_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await compaction_task
+                    raise asyncio.CancelledError
+                if not done:
+                    yield _SSE_HEARTBEAT
+            compacted = compaction_task.result()
+            total_tokens += compacted.tokens_used
+            state["messages"] = compacted.messages + (
+                [document_context] if document_context is not None else []
+            )
+
             try:
                 # First LLM pass: stream tokens (with SSE heartbeats so
                 # a slow vision call cannot idle-drop the stream) and

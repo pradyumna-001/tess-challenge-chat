@@ -94,6 +94,8 @@ def _mock_session(conversation=None, messages=None, scalar_one_value=1):
             return ledger_entry_result
         if entity_name == "AuditEvent":
             return audit_event_result
+        if entity_name == "CompactionSnapshot":
+            return audit_event_result
         return result
 
     session.execute = AsyncMock(side_effect=_execute)
