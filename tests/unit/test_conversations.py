@@ -346,6 +346,7 @@ def test_get_audit_includes_event_metadata():
     event.cost_cents = None
     event.latency_ms = None
     event.error_message = "title_empty_response"
+    event.error_code = "title_empty_response"
     event.event_metadata = {
         "source": "provisional",
         "reason": "title_empty_response",

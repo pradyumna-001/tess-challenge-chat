@@ -21,6 +21,7 @@ integer cents; pricing is a flat configured rate per 1k tokens.
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -143,6 +144,7 @@ async def reserve_for_turn(
     Commits before returning so the reservation (and the cap-reached
     audit event) is durable before any provider call is made.
     """
+    started = time.perf_counter()
     estimate = settings.CREDIT_RESERVE_CENTS
     account = await _get_account(db, user_id, for_update=True)
     available = available_cents(account)
@@ -164,6 +166,8 @@ async def reserve_for_turn(
                 conversation_id=conversation_id,
                 correlation_id=correlation_id,
                 status="failed",
+                error_code="credit_cap_reached",
+                latency_ms=int((time.perf_counter() - started) * 1000),
                 error_message=(
                     f"credit cap reached: {available} cents available, "
                     f"{estimate} required to start a turn"
@@ -202,6 +206,7 @@ async def reserve_for_turn(
             correlation_id=correlation_id,
             status="succeeded",
             cost_cents=estimate,
+            latency_ms=int((time.perf_counter() - started) * 1000),
             event_metadata={
                 "task": "chat_turn",
                 "reserve_cents": estimate,
@@ -234,6 +239,7 @@ async def settle_turn(
     release the reserve on stream error, charge the reserve amount on
     success (the provider did work; unmeasured is not free).
     """
+    started = time.perf_counter()
     settle_key = f"chat:{turn_key}:settle"
     # Lock the account before the idempotency check so concurrent settles
     # for the same turn serialize and the second one observes the first
@@ -282,6 +288,7 @@ async def settle_turn(
             cost_cents=actual,
             tokens_used=tokens_used,
             model=model,
+            latency_ms=int((time.perf_counter() - started) * 1000),
             event_metadata={
                 "task": "chat_turn",
                 "reserve_cents": reserve,

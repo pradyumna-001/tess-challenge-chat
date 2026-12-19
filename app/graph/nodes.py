@@ -518,6 +518,7 @@ async def tool_execute(state: AgentState) -> AgentState:
         args = raw_args if isinstance(raw_args, dict) else _parse_args(raw_args)
 
         runner = _TOOL_RUNNERS.get(tool_name)
+        started = time.perf_counter()
         if runner is None:
             result = {
                 "content": f"tool '{tool_name}' not available in this build",
@@ -528,6 +529,7 @@ async def tool_execute(state: AgentState) -> AgentState:
             result = await runner(args)
         else:
             result = runner(args)
+        latency_ms = int((time.perf_counter() - started) * 1000)
 
         results.append(
             {
@@ -539,6 +541,7 @@ async def tool_execute(state: AgentState) -> AgentState:
                 "source_url": result.get("source_url"),
                 "title": result.get("title"),
                 "sources": result.get("sources") or [],
+                "latency_ms": latency_ms,
             }
         )
     return {

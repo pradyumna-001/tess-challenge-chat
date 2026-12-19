@@ -5,9 +5,10 @@ for ORM access. Derivatives (models) can be regenerated; migrations are the
 authoritative DDL.
 """
 
+import re
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import (
     BigInteger,
@@ -27,6 +28,139 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 def _uuid() -> str:
     return str(uuid.uuid4())
+
+
+# --- Audit normalization (issue #14) ---------------------------------------
+# Every AuditEvent construction passes through these helpers (see
+# AuditEvent.__init__), so no caller can persist an event without a
+# correlation id, with a secret/PII payload, or with a failure that
+# carries no error code. Sanitization is deliberately conservative:
+# diagnostics (ids, counts, tool/model names, sanitized URLs) survive;
+# emails, credentials, bearer/JWT/API-key material and long hex tokens
+# do not.
+
+_AUDIT_SECRET_KEY_PARTS = (
+    "password",
+    "passwd",
+    "secret",
+    "api_key",
+    "apikey",
+    "authorization",
+    "credential",
+    "cookie",
+    "session",
+    "email",
+)
+# Token *metrics* (tokens_before, tokens_estimated, ...) are audit
+# diagnostics, not credentials: only credential-shaped token keys mask.
+_AUDIT_TOKEN_KEYS = {
+    "token",
+    "share_token",
+    "access_token",
+    "refresh_token",
+    "auth_token",
+    "id_token",
+}
+_AUDIT_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_AUDIT_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+_AUDIT_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
+_AUDIT_API_KEY_RE = re.compile(
+    r"\b(?:sk|tvly|nvapi|xai|ghp|github_pat)-[A-Za-z0-9_\-]{8,}\b"
+)
+_AUDIT_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b(password|passwd|secret|token|api[_-]?key|authorization)\b\s*[:=]\s*\S+"
+)
+_AUDIT_LONG_HEX_RE = re.compile(r"\b[a-fA-F0-9]{32,}\b")
+_AUDIT_URL_QUERY_RE = re.compile(r"(https?://[^\s?#]+)\?[^\s]*")
+_AUDIT_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_:\-]{2,127}$")
+
+
+def _ensure_correlation_id(value: Any) -> str:
+    """Non-empty correlation id for every audit event (issue #14)."""
+    text = str(value or "").strip()[:128]
+    return text or _uuid()
+
+
+def _sanitize_audit_text(value: Any, *, limit: int = 500) -> str | None:
+    if value is None:
+        return None
+    text = value if isinstance(value, str) else str(value)
+    text = _AUDIT_EMAIL_RE.sub("[email masked]", text)
+    text = _AUDIT_BEARER_RE.sub("Bearer [masked]", text)
+    text = _AUDIT_JWT_RE.sub("[masked]", text)
+    text = _AUDIT_API_KEY_RE.sub("[masked]", text)
+    text = _AUDIT_ASSIGNMENT_RE.sub(lambda m: f"{m.group(1)}=[masked]", text)
+    text = _AUDIT_URL_QUERY_RE.sub(r"\1?[masked]", text)
+    text = _AUDIT_LONG_HEX_RE.sub("[masked]", text)
+    return text[:limit]
+
+
+def _sanitize_audit_value(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return _sanitize_audit_text(value)
+    if isinstance(value, dict):
+        return _sanitize_audit_metadata(value)
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_audit_value(item) for item in value]
+    return _sanitize_audit_text(str(value))
+
+
+def _sanitize_audit_metadata(metadata: Any) -> dict | None:
+    if not isinstance(metadata, dict):
+        return None
+    sanitized: dict[str, Any] = {}
+    for key, value in metadata.items():
+        key_text = str(key)
+        lowered = key_text.lower()
+        if lowered in _AUDIT_TOKEN_KEYS or any(
+            part in lowered for part in _AUDIT_SECRET_KEY_PARTS
+        ):
+            sanitized[key_text] = "[masked]"
+        elif lowered.endswith(("_sha256", "_hash")) and isinstance(value, str):
+            # Content hashes are provenance, not secrets (issue #65
+            # edit audit stores the previous-content sha256).
+            sanitized[key_text] = value[:128]
+        else:
+            sanitized[key_text] = _sanitize_audit_value(value)
+    return sanitized
+
+
+def _derive_audit_error_code(
+    status: Any,
+    error_message: str | None,
+    metadata: dict | None,
+    provided: Any = None,
+) -> str | None:
+    """Stable machine-readable code for failed events (issue #14)."""
+    if str(status or "") != "failed":
+        return None
+    for candidate in (
+        provided,
+        (metadata or {}).get("error_code"),
+        (metadata or {}).get("error_type"),
+    ):
+        code = str(candidate or "").strip().lower()
+        if _AUDIT_CODE_RE.match(code):
+            return code[:128]
+    message = (error_message or "").strip()
+    lowered = message.lower()
+    if _AUDIT_CODE_RE.match(lowered):
+        return lowered[:128]
+    if "credit cap" in lowered or "credit_cap_reached" in lowered:
+        return "credit_cap_reached"
+    if "settle failed" in lowered:
+        return "credit_settle_failed"
+    if "client disconnected" in lowered:
+        return "client_disconnected"
+    if "cancel" in lowered:
+        return "generation_cancelled"
+    if "timed out" in lowered or "timeout" in lowered:
+        return "tool_timeout"
+    if "invalid" in lowered:
+        return "invalid_input"
+    return "error"
 
 
 class Base(DeclarativeBase):
@@ -325,10 +459,41 @@ class AuditEvent(Base):
     cost_cents: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     latency_ms: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_code: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True, index=True
+    )
     event_metadata: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
     )
+
+    def __init__(self, **kwargs: Any) -> None:
+        # Issue #14 invariants, enforced at construction so every
+        # writer (routes, services, startup) inherits them: a
+        # non-empty correlation id, sanitized error/metadata payloads
+        # (no PII or secrets), and a derived error_code on failures.
+        kwargs["correlation_id"] = _ensure_correlation_id(
+            kwargs.get("correlation_id")
+        )
+        kwargs["error_message"] = _sanitize_audit_text(
+            kwargs.get("error_message")
+        )
+        kwargs["event_metadata"] = _sanitize_audit_metadata(
+            kwargs.get("event_metadata")
+        )
+        kwargs["error_code"] = _derive_audit_error_code(
+            kwargs.get("status"),
+            kwargs["error_message"],
+            kwargs["event_metadata"],
+            kwargs.get("error_code"),
+        )
+        latency = kwargs.get("latency_ms")
+        if latency is not None:
+            try:
+                kwargs["latency_ms"] = max(0, int(latency))
+            except (TypeError, ValueError):
+                kwargs["latency_ms"] = None
+        super().__init__(**kwargs)
 
 
 class Share(Base):

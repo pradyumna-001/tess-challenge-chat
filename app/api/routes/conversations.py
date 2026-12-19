@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_manager
 from app.db.models import AuditEvent, Conversation, Message, Share
 from app.db.session import get_db
+from app.services.audit import reconstruct_flow
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 
@@ -51,6 +52,7 @@ class AuditEventOut(BaseModel):
     cost_cents: int | None = None
     latency_ms: int | None = None
     error_message: str | None = None
+    error_code: str | None = None
     # Structured per-event diagnostics (e.g. title-generation reason,
     # finish_reason, per-attempt summaries). Without this the audit
     # panel could show that titling failed but never why (issue #99).
@@ -262,20 +264,9 @@ async def delete_conversation(
     return None
 
 
-@router.get("/{conversation_id}/audit", response_model=List[AuditEventOut])
-async def get_conversation_audit(
-    conversation_id: str,
-    current_user = Depends(get_current_manager),
-    db: AsyncSession = Depends(get_db),
-):
-    """Return the audit trail of one conversation owned by the current user.
-
-    Read-only: emits no audit event of its own. A conversation owned by
-    someone else is indistinguishable from a missing one (404), matching
-    the rename/delete routes.
-    """
-    user_id = str(current_user.id)
-
+async def _owned_conversation_or_404(
+    db: AsyncSession, conversation_id: str, user_id: str
+) -> None:
     result = await db.execute(
         select(Conversation).where(
             Conversation.id == conversation_id,
@@ -288,11 +279,30 @@ async def get_conversation_audit(
             detail="conversation not found",
         )
 
-    events = await db.execute(
-        select(AuditEvent)
-        .where(AuditEvent.conversation_id == conversation_id)
-        .order_by(AuditEvent.created_at)
+
+@router.get("/{conversation_id}/audit", response_model=List[AuditEventOut])
+async def get_conversation_audit(
+    conversation_id: str,
+    correlation_id: str | None = None,
+    current_user = Depends(get_current_manager),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the audit trail of one conversation owned by the current user.
+
+    Read-only: emits no audit event of its own. A conversation owned by
+    someone else is indistinguishable from a missing one (404), matching
+    the rename/delete routes. ``correlation_id`` filters to one turn's
+    linked events (issue #14 verification path).
+    """
+    user_id = str(current_user.id)
+    await _owned_conversation_or_404(db, conversation_id, user_id)
+
+    query = select(AuditEvent).where(
+        AuditEvent.conversation_id == conversation_id
     )
+    if correlation_id:
+        query = query.where(AuditEvent.correlation_id == correlation_id)
+    events = await db.execute(query.order_by(AuditEvent.created_at))
     return [
         AuditEventOut(
             id=str(e.id),
@@ -304,9 +314,36 @@ async def get_conversation_audit(
             cost_cents=e.cost_cents,
             latency_ms=e.latency_ms,
             error_message=e.error_message,
+            error_code=e.error_code if isinstance(e.error_code, str) else None,
             event_metadata=e.event_metadata,
             correlation_id=e.correlation_id,
             created_at=e.created_at,
         )
         for e in events.scalars().all()
     ]
+
+
+@router.get("/{conversation_id}/audit/reconstruction")
+async def get_conversation_audit_reconstruction(
+    conversation_id: str,
+    current_user = Depends(get_current_manager),
+    db: AsyncSession = Depends(get_db),
+):
+    """Reconstruct the conversation flow from audit events alone (#14).
+
+    Returns the ordered steps, per-correlation completeness checks
+    (message/tool/compaction/credit lifecycles), taxonomy coverage,
+    token/cost totals and sanitized sources — no message content.
+    """
+    user_id = str(current_user.id)
+    await _owned_conversation_or_404(db, conversation_id, user_id)
+
+    events = await db.execute(
+        select(AuditEvent)
+        .where(AuditEvent.conversation_id == conversation_id)
+        .order_by(AuditEvent.created_at)
+    )
+    return {
+        "conversation_id": conversation_id,
+        **reconstruct_flow(events.scalars().all()),
+    }
