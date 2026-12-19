@@ -419,6 +419,7 @@ export interface AuditEventItem {
   cost_cents: number | null;
   latency_ms: number | null;
   error_message: string | null;
+  error_code: string | null;
   event_metadata: Record<string, unknown> | null;
   correlation_id: string;
   created_at: string;

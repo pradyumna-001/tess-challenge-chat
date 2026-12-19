@@ -26,6 +26,7 @@ import asyncio
 import logging
 import math
 import re
+import time
 from dataclasses import dataclass
 
 from openai import AsyncOpenAI
@@ -183,6 +184,7 @@ def _audit(
     error_message: str | None = None,
     tokens_used: int | None = None,
     model: str | None = None,
+    latency_ms: int | None = None,
     metadata: dict | None = None,
 ) -> None:
     db.add(
@@ -195,6 +197,7 @@ def _audit(
             error_message=error_message,
             tokens_used=tokens_used,
             model=model,
+            latency_ms=latency_ms,
             event_metadata=metadata,
         )
     )
@@ -346,6 +349,7 @@ async def maybe_compact(
     )
     await db.commit()
 
+    summarize_started = time.perf_counter()
     try:
         rendered = _render_for_summary(snapshot, to_compact)
         facts, summary, tokens_used = await _summarize(rendered, client=client)
@@ -360,6 +364,7 @@ async def maybe_compact(
             correlation_id=correlation_id,
             status="failed",
             error_message="compaction cancelled",
+            latency_ms=int((time.perf_counter() - summarize_started) * 1000),
             metadata={"tokens_before": tokens_before},
         )
         await asyncio.shield(db.commit())
@@ -378,6 +383,7 @@ async def maybe_compact(
             correlation_id=correlation_id,
             status="failed",
             error_message=f"compaction failed: {type(exc).__name__}",
+            latency_ms=int((time.perf_counter() - summarize_started) * 1000),
             metadata={"tokens_before": tokens_before},
         )
         await db.commit()
@@ -422,6 +428,7 @@ async def maybe_compact(
         correlation_id=correlation_id,
         tokens_used=tokens_used,
         model=settings.NVIDIA_MODEL,
+        latency_ms=int((time.perf_counter() - summarize_started) * 1000),
         metadata={
             "snapshot_number": new_snapshot.snapshot_number,
             "snapshot_id": str(new_snapshot.id),
