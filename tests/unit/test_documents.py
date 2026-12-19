@@ -183,6 +183,21 @@ def test_ocr_short_result_preserves_visual_page(monkeypatch):
     assert ingested.visual_page_numbers == [1]
 
 
+def test_short_native_text_page_skips_ocr_and_keeps_visual(monkeypatch):
+    # A page with short native text (caption over a figure) must keep
+    # the visual path: OCR runs only when there is no text layer (#123).
+    def _must_not_run(png):
+        raise AssertionError("OCR must not run on a native-text page")
+
+    monkeypatch.setattr(documents_mod, "_ocr_png_bytes", _must_not_run)
+
+    ingested = ingest_pdf_bytes(_pdf_bytes(["Codigo: ABC-123"]), filename="curto.pdf")
+
+    assert ingested.ocr_pages == 0
+    assert ingested.visual_page_numbers == [1]
+    assert any("ABC-123" in chunk.text for chunk in ingested.chunks)
+
+
 def test_ocr_missing_binary_returns_empty(monkeypatch):
     monkeypatch.setattr(documents_mod.shutil, "which", lambda name: None)
 

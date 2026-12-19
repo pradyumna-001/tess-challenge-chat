@@ -369,14 +369,19 @@ def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf
                 text_pages += 1
                 chunks.extend(page_chunks)
             else:
-                # Low-text page (issue #123): local OCR first. Recovered
+                # Low-text page (issue #123): local OCR first, but only
+                # when the page has no native text layer at all. A page
+                # with short native text (caption/labels over a figure)
+                # keeps the previous behavior — native chunks plus the
+                # visual page — so OCR of a few labels cannot suppress
+                # the vision path for the figure itself. Recovered OCR
                 # text joins the same chunking/RAG pipeline with page
-                # citations; the vision path stays secondary for pages
-                # OCR cannot read (figures, handwriting, binary absent).
+                # citations; vision stays secondary for pages OCR
+                # cannot read (figures, handwriting, binary absent).
                 ocr_text = ""
                 # Bound OCR *attempts*, not just successes: a PDF of
                 # unreadable pages must not pay the OCR timeout per page.
-                if ocr_attempts < MAX_OCR_PAGES:
+                if not stripped and ocr_attempts < MAX_OCR_PAGES:
                     ocr_attempts += 1
                     ocr_png = _render_page_png(
                         page,
@@ -397,9 +402,6 @@ def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf
                     text_pages += 1
                     total_chars += len(ocr_text)
                     chunks.extend(_chunk_page_text(page_number, ocr_text))
-                    # Keep any native short text the OCR missed.
-                    if stripped and stripped not in ocr_text:
-                        chunks.extend(page_chunks)
                 else:
                     if page_chunks:
                         chunks.extend(page_chunks)
