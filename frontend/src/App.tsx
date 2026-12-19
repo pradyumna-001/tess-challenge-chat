@@ -6,6 +6,7 @@ import Login from "./pages/Login";
 import Register from "./pages/Register";
 import ChatList from "./pages/ChatList";
 import ChatView from "./pages/ChatView";
+import ShareView from "./pages/ShareView";
 import ProtectedRoute from "./routes/ProtectedRoute";
 import NotFound from "./pages/NotFound";
 
@@ -54,6 +55,7 @@ function App() {
               </ProtectedRoute>
             }
           />
+          <Route path="/share/:token" element={<ShareView />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>

@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.conversations import router as conversations_router
+from app.api.routes.credits import router as credits_router
 from app.api.routes.health import router as health_router
 from app.api.routes.shares import router as shares_router
 from app.api.routes.uploads import router as uploads_router
@@ -42,6 +43,7 @@ app.add_middleware(
 app.include_router(auth_router, prefix="/api")
 app.include_router(chat_router, prefix="/api")
 app.include_router(conversations_router, prefix="/api")
+app.include_router(credits_router, prefix="/api")
 app.include_router(health_router, prefix="/api")
 app.include_router(shares_router, prefix="/api")
 app.include_router(uploads_router, prefix="/api")

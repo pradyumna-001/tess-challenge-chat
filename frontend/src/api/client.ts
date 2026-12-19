@@ -433,6 +433,128 @@ export async function fetchAudit(conversationId: string): Promise<AuditEventItem
   return (await res.json()) as AuditEventItem[];
 }
 
+// ============================================================================
+// Sharing + credits (issues #11/#23)
+// ============================================================================
+
+export interface ShareCreated {
+  id: string;
+  token: string;
+  share_path: string;
+  conversation_id: string;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export interface ShareItem {
+  id: string;
+  conversation_id: string;
+  created_at: string;
+  expires_at: string | null;
+  is_revoked: boolean;
+  revoked_at: string | null;
+}
+
+export interface SharedMessage {
+  id: string;
+  role: string;
+  content: string;
+  image: string | null;
+  document: { filename: string; page_count: number | null } | null;
+  interrupted: boolean;
+}
+
+export interface SharedConversation {
+  title: string | null;
+  messages: SharedMessage[];
+  shared_at: string;
+}
+
+/** Error carrying the HTTP status so the share view can tell 404/410 apart. */
+export class ShareFetchError extends Error {
+  status: number;
+  detail: string;
+  constructor(status: number, detail: string) {
+    super(detail);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+/**
+ * Fetch a shared conversation anonymously. Uses plain fetch (not
+ * apiClient): a visitor has no token, and a 401-style redirect to
+ * /login must never hijack the public share page.
+ */
+export async function fetchShare(token: string): Promise<SharedConversation> {
+  const res = await fetch(`/api/share/${encodeURIComponent(token)}`);
+  if (!res.ok) {
+    let detail = `share fetch failed: ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      // keep the generic detail
+    }
+    throw new ShareFetchError(res.status, detail);
+  }
+  return (await res.json()) as SharedConversation;
+}
+
+export async function createShare(
+  conversationId: string,
+  expiresInDays?: number,
+): Promise<ShareCreated> {
+  const res = await apiClient("/api/shares", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: jsonBody({
+      conversation_id: conversationId,
+      ...(expiresInDays ? { expires_in_days: expiresInDays } : {}),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`share create failed: ${res.status}`);
+  }
+  return (await res.json()) as ShareCreated;
+}
+
+export async function listShares(conversationId: string): Promise<ShareItem[]> {
+  const res = await apiClient(
+    `/api/shares?conversation_id=${encodeURIComponent(conversationId)}`,
+  );
+  if (!res.ok) {
+    throw new Error(`share list failed: ${res.status}`);
+  }
+  return (await res.json()) as ShareItem[];
+}
+
+export async function revokeShare(shareId: string): Promise<ShareItem> {
+  const res = await apiClient(`/api/shares/${shareId}/revoke`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    throw new Error(`share revoke failed: ${res.status}`);
+  }
+  return (await res.json()) as ShareItem;
+}
+
+export interface CreditBalance {
+  available_cents: number;
+  spent_cents: number;
+  cap_cents: number;
+  currency: string;
+  cap_reached: boolean;
+}
+
+export async function fetchCredits(): Promise<CreditBalance> {
+  const res = await apiClient("/api/credits");
+  if (!res.ok) {
+    throw new Error(`credits fetch failed: ${res.status}`);
+  }
+  return (await res.json()) as CreditBalance;
+}
+
 export async function deleteConversation(conversationId: string): Promise<void> {
   const response = await apiClient(`/api/conversations/${conversationId}`, {
     method: "DELETE",
