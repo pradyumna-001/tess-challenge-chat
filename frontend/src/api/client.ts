@@ -111,12 +111,16 @@ export interface MessageDocument {
 }
 
 export interface Message {
+  /** Persisted message id (present on history replay). */
+  id?: string;
   role: string;
   content: string;
   /** Data URL of the image attached to this message (vision, issue #9). */
   image?: string | null;
   /** PDF attached to this message (issue #10), metadata only on replay. */
   document?: MessageDocument | null;
+  /** True when this reply was persisted from a cancelled generation (#65). */
+  interrupted?: boolean;
 }
 
 /** One image attached to an outgoing chat message (issue #9). */
@@ -294,15 +298,19 @@ export async function* streamChat(
     signal,
     image,
     document,
+    regenerate,
   }: {
     signal?: AbortSignal;
     image?: ChatImageInput;
     document?: ChatDocumentInput;
+    /** Regenerate the reply to the persisted (edited) last user message (#65). */
+    regenerate?: boolean;
   } = {}
 ): AsyncGenerator<SSEEvent> {
   const payload: Record<string, unknown> = { content };
   if (image) payload.image = image;
   if (document) payload.document = document;
+  if (regenerate) payload.regenerate = true;
   const response = await apiClient(`/api/chat/${conversationId}/message`, {
     method: "POST",
     body: jsonBody(payload),
@@ -327,6 +335,53 @@ export class HistoryFetchError extends Error {
     this.name = "HistoryFetchError";
     this.status = status;
   }
+}
+
+
+/**
+ * Signal the backend to stop the active generation (issue #65).
+ * Resolves true when a generation was active and got the signal.
+ * The caller still aborts its SSE fetch afterwards; the backend
+ * finalizes the turn as a cancellation either way.
+ */
+export async function cancelGeneration(
+  conversationId: string
+): Promise<boolean> {
+  const response = await apiClient(`/api/chat/${conversationId}/cancel`, {
+    method: "POST",
+    body: jsonBody({}),
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to cancel generation: ${response.status}`);
+  }
+  const data = (await response.json()) as { cancelled?: boolean };
+  return Boolean(data.cancelled);
+}
+
+/**
+ * Replace the last user message text (issue #65). The replaced
+ * assistant reply is superseded server-side; call streamChat with
+ * regenerate: true afterwards to produce the new reply.
+ */
+export async function editLastMessage(
+  conversationId: string,
+  content: string
+): Promise<{ edited: boolean; message_id: string }> {
+  const response = await apiClient(`/api/chat/${conversationId}/edit-last`, {
+    method: "POST",
+    body: jsonBody({ content }),
+  });
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const errorBody = await response.json();
+      detail = errorBody.detail || "";
+    } catch {
+      detail = "";
+    }
+    throw new Error(detail || `Failed to edit message: ${response.status}`);
+  }
+  return (await response.json()) as { edited: boolean; message_id: string };
 }
 
 /**

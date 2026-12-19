@@ -107,6 +107,16 @@ class Message(Base):
     )
     role: Mapped[str] = mapped_column(String(32), nullable=False)
     order_number: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Issue #65: a reply persisted from a user-cancelled generation is
+    # kept visible but marked interrupted; a reply replaced by an
+    # edit-and-regenerate is superseded — excluded from the visible
+    # thread and the LLM history, kept in the database for audit.
+    interrupted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+    superseded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
     )

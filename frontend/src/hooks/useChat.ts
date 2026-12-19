@@ -16,8 +16,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  cancelGeneration,
   ChatDocumentInput,
   ChatImageInput,
+  editLastMessage,
   Message,
   streamChat,
 } from "../api/client";
@@ -41,6 +43,11 @@ export interface UseChatReturn {
   clearError: () => void;
   /** Cancel the in-flight generation, keeping the partial reply visible. */
   cancelStream: () => void;
+  /**
+   * Replace the last user message and regenerate its reply (issue #65).
+   * No-op while streaming; surfaces backend errors via `error`.
+   */
+  editLastAndRegenerate: (content: string) => Promise<void>;
   /** True when the last generation ended because the user cancelled it. */
   lastCancelled: boolean;
 }
@@ -61,12 +68,37 @@ export function useChat({
     setError(null);
   }, []);
 
-  /** User-initiated cancel: abort the stream and mark the partial reply. */
+  /** Mark the trailing assistant message as an interrupted partial (#65). */
+  const markLastInterrupted = useCallback(() => {
+    setMessages((prev) => {
+      const last = prev[prev.length - 1];
+      if (!last || last.role !== "assistant" || !last.content) return prev;
+      const copy = [...prev];
+      copy[copy.length - 1] = { ...last, interrupted: true };
+      return copy;
+    });
+  }, []);
+
+  /**
+   * User-initiated cancel (issue #65): signal the backend first so it
+   * stops provider spend and finalizes as a cancellation, then abort
+   * the local SSE fetch. The partial reply stays visible, marked
+   * interrupted.
+   */
   const cancelStream = useCallback(() => {
     if (!abortControllerRef.current) return;
     cancelRequestedRef.current = true;
-    abortControllerRef.current.abort();
-  }, []);
+    const controller = abortControllerRef.current;
+    void (async () => {
+      try {
+        await cancelGeneration(conversationId);
+      } catch {
+        // Backend unreachable: the abort below still stops the local
+        // stream; the disconnect path finalizes the turn server-side.
+      }
+      controller.abort();
+    })();
+  }, [conversationId]);
 
   /** Abort the in-flight SSE stream, if any, and clear the controller ref. */
   const abortStream = useCallback(() => {
@@ -147,6 +179,13 @@ export function useChat({
               break;
 
             case "done":
+              if (cancelRequestedRef.current) {
+                // The backend finalized as a cancellation before our
+                // abort landed: still a user-cancelled turn.
+                cancelRequestedRef.current = false;
+                setLastCancelled(true);
+                markLastInterrupted();
+              }
               setIsStreaming(false);
               abortControllerRef.current = null;
               break;
@@ -173,6 +212,7 @@ export function useChat({
           if (cancelRequestedRef.current) {
             cancelRequestedRef.current = false;
             setLastCancelled(true);
+            markLastInterrupted();
           }
           setIsStreaming(false);
           abortControllerRef.current = null;
@@ -185,7 +225,104 @@ export function useChat({
         }
       }
     },
-    [conversationId, isStreaming, abortStream]
+    [conversationId, isStreaming, abortStream, markLastInterrupted]
+  );
+
+  const editLastAndRegenerate = useCallback(
+    async (content: string) => {
+      const trimmed = content.trim();
+      if (!trimmed || isStreaming) return;
+      setError(null);
+      try {
+        const result = await editLastMessage(conversationId, trimmed);
+        if (!result.edited) {
+          // Same text: no edit happened, so no regeneration (issue
+          // #65 excludes regenerate-without-edit; it would also
+          // charge credits for an identical reply).
+          return;
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setError(
+            err instanceof Error ? err.message : "Falha ao editar a mensagem."
+          );
+        }
+        return;
+      }
+      // Reflect the edit locally: replace the last user message and
+      // drop the superseded assistant reply after it.
+      setMessages((prev) => {
+        const lastUserIdx = prev.map((m) => m.role).lastIndexOf("user");
+        if (lastUserIdx === -1) return prev;
+        const next = prev.slice(0, lastUserIdx + 1);
+        next[lastUserIdx] = { ...next[lastUserIdx], content: trimmed };
+        return next;
+      });
+      setLastCancelled(false);
+      setIsStreaming(true);
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      try {
+        for await (const event of streamChat(conversationId, trimmed, {
+          signal: controller.signal,
+          regenerate: true,
+        })) {
+          if (!mountedRef.current || abortControllerRef.current !== controller) {
+            break;
+          }
+          switch (event.type) {
+            case "token":
+              setMessages((prev) => {
+                const last = prev[prev.length - 1];
+                if (last && last.role === "assistant") {
+                  const copy = [...prev];
+                  copy[copy.length - 1] = {
+                    ...last,
+                    content: last.content + event.data,
+                  };
+                  return copy;
+                }
+                return [...prev, { role: "assistant", content: event.data }];
+              });
+              break;
+            case "done":
+              if (cancelRequestedRef.current) {
+                cancelRequestedRef.current = false;
+                setLastCancelled(true);
+                markLastInterrupted();
+              }
+              setIsStreaming(false);
+              abortControllerRef.current = null;
+              break;
+            case "error":
+              setError(event.data.message);
+              setIsStreaming(false);
+              abortControllerRef.current = null;
+              break;
+            default:
+              break;
+          }
+        }
+      } catch (err) {
+        if (abortControllerRef.current !== controller) return;
+        if (err instanceof Error && err.name === "AbortError") {
+          if (cancelRequestedRef.current) {
+            cancelRequestedRef.current = false;
+            setLastCancelled(true);
+            markLastInterrupted();
+          }
+          setIsStreaming(false);
+          abortControllerRef.current = null;
+          return;
+        }
+        if (mountedRef.current) {
+          setError(err instanceof Error ? err.message : "Unknown error");
+          setIsStreaming(false);
+        }
+      }
+    },
+    [conversationId, isStreaming, markLastInterrupted]
   );
 
   return {
@@ -196,6 +333,7 @@ export function useChat({
     setMessages,
     clearError,
     cancelStream,
+    editLastAndRegenerate,
     lastCancelled,
   };
 }

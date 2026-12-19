@@ -18,6 +18,7 @@ so a turn is durable even if the client disconnects mid-stream.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -90,6 +91,40 @@ _SSE_HEADERS = {
 _SSE_HEARTBEAT_SECONDS = 15.0
 _SSE_HEARTBEAT = ": keepalive\n\n"
 
+# --- Active generation registry (issue #65) ---------------------------------
+# One in-flight generation per conversation, keyed by conversation id.
+# The cancel endpoint sets the event; the streaming generator observes
+# it between deltas/heartbeats, stops consuming the provider stream,
+# and finalizes as a user cancellation (partial reply persisted as
+# interrupted, generation_cancelled audited, partial settle). The
+# registry is process-local: the deployment is a single container, and
+# a cancel that misses (no active generation) is reported as such
+# instead of pretending success.
+_ACTIVE_GENERATIONS: dict[str, asyncio.Event] = {}
+
+
+def _register_generation(conversation_id: str) -> asyncio.Event:
+    event = asyncio.Event()
+    _ACTIVE_GENERATIONS[conversation_id] = event
+    return event
+
+
+def _unregister_generation(conversation_id: str, event: asyncio.Event) -> None:
+    if _ACTIVE_GENERATIONS.get(conversation_id) is event:
+        del _ACTIVE_GENERATIONS[conversation_id]
+
+
+def _request_generation_cancel(conversation_id: str) -> bool:
+    event = _ACTIVE_GENERATIONS.get(conversation_id)
+    if event is None:
+        return False
+    event.set()
+    return True
+
+
+def _generation_active(conversation_id: str) -> bool:
+    return conversation_id in _ACTIVE_GENERATIONS
+
 
 class ImageIn(BaseModel):
     data_url: str
@@ -107,6 +142,14 @@ class MessageIn(BaseModel):
     content: str
     image: ImageIn | None = None
     document: DocumentIn | None = None
+    # Issue #65 edit-and-regenerate: when true, no new user message is
+    # saved — the turn regenerates the reply to the (edited) last user
+    # message already persisted by POST /{conversation_id}/edit-last.
+    regenerate: bool = False
+
+
+class EditLastIn(BaseModel):
+    content: str
 
 
 # Sent as the text of an image-only message so the turn (and its history
@@ -189,12 +232,14 @@ async def _save_message(
     image: ValidatedImage | None = None,
     document: IngestedPdf | None = None,
     document_id: str | None = None,
+    interrupted: bool = False,
 ) -> Message:
     order = await _next_order(db, conversation_id)
     msg = Message(
         conversation_id=conversation_id,
         role=role,
         order_number=order,
+        interrupted=interrupted,
     )
     # Content lives in MessagePart (text part), not on Message itself
     # (see app/db/models.py). Cascade saves the parts with the message.
@@ -286,7 +331,13 @@ async def _load_messages(
     """
     result = await db.execute(
         select(Message)
-        .where(Message.conversation_id == conversation_id)
+        .where(
+            Message.conversation_id == conversation_id,
+            # Superseded replies (issue #65 edit-and-regenerate) leave
+            # both the visible thread and the LLM history; the rows
+            # stay in the database for audit reconstruction.
+            Message.superseded.is_(False),
+        )
         .order_by(Message.order_number)
         .options(selectinload(Message.parts))
     )
@@ -312,10 +363,12 @@ async def _load_messages(
         if for_replay:
             messages.append(
                 {
+                    "id": str(m.id),
                     "role": m.role,
                     "content": text,
                     "image": images[0] if images else None,
                     "document": documents[0] if documents else None,
+                    "interrupted": bool(m.interrupted),
                 }
             )
         elif images:
@@ -624,7 +677,7 @@ def _sse(event: str, data: Any) -> str:
     return f"event: {event}\ndata: {payload}\n\n"
 
 
-async def _stream_with_heartbeats(agen):
+async def _stream_with_heartbeats(agen, cancel_event=None):
     """Yield ``("heartbeat", None)`` while awaiting items from ``agen``.
 
     Items arrive as ``("item", item)``. The producer runs as a task
@@ -633,6 +686,10 @@ async def _stream_with_heartbeats(agen):
     are waiting on). Producer failures are forwarded to the consumer;
     consumer cancellation cancels the producer so the provider stream
     closes instead of leaking.
+
+    With ``cancel_event`` (issue #65), the wait wakes in short slices
+    so a user cancel stops the provider stream within ~0.25s instead
+    of waiting out the 15s heartbeat interval.
     """
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -647,14 +704,26 @@ async def _stream_with_heartbeats(agen):
             await queue.put(("error", exc))
 
     producer = asyncio.ensure_future(_produce())
+    wait_slice = (
+        min(0.25, _SSE_HEARTBEAT_SECONDS)
+        if cancel_event is not None
+        else _SSE_HEARTBEAT_SECONDS
+    )
+    since_heartbeat = 0.0
     try:
         while True:
             try:
                 kind, payload = await asyncio.wait_for(
-                    queue.get(), timeout=_SSE_HEARTBEAT_SECONDS
+                    queue.get(), timeout=wait_slice
                 )
+                since_heartbeat = 0.0
             except asyncio.TimeoutError:
-                yield "heartbeat", None
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                since_heartbeat += wait_slice
+                if since_heartbeat >= _SSE_HEARTBEAT_SECONDS:
+                    since_heartbeat = 0.0
+                    yield "heartbeat", None
                 continue
             if kind == "end":
                 return
@@ -758,6 +827,34 @@ async def _audit(
     )
 
 
+
+def _message_text(message: Message) -> str:
+    """Joined text parts of a persisted message."""
+    return "\n".join(
+        part.content
+        for part in (message.parts or [])
+        if part.type == "text" and part.content
+    )
+
+
+async def _last_user_message(
+    db: AsyncSession, conversation_id: str
+) -> Message | None:
+    """Most recent non-superseded user message, with parts loaded."""
+    result = await db.execute(
+        select(Message)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.role == "user",
+            Message.superseded.is_(False),
+        )
+        .order_by(Message.order_number.desc())
+        .limit(1)
+        .options(selectinload(Message.parts))
+    )
+    return result.scalar_one_or_none()
+
+
 @router.post("/{conversation_id}/message")
 async def send_message(
     conversation_id: str,
@@ -853,6 +950,55 @@ async def send_message(
 
     conv_id = await _ensure_conversation(db, user_id, conversation_id, prov_title)
 
+    # One active generation per conversation (issue #65): a second
+    # send while a generation is streaming would orphan the first
+    # turn's cancel registration and double-charge the reserve.
+    if _generation_active(conv_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Já há uma geração em andamento nesta conversa.",
+        )
+
+    if body.regenerate:
+        # Edit-and-regenerate (issue #65): the edited user message is
+        # already persisted by /edit-last; regenerate its reply
+        # without saving a duplicate user message.
+        if is_new or image is not None or ingested_document is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Regeneração exige uma conversa existente, sem anexos.",
+            )
+        last_user = await _last_user_message(db, conv_id)
+        if last_user is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Não há mensagem do usuário para regenerar.",
+            )
+        message_content = _message_text(last_user)
+        await _audit(
+            db,
+            "message_sent",
+            conv_id,
+            user_id,
+            correlation_id,
+            event_metadata={"regenerated": True},
+        )
+        await db.commit()
+        persisted_document = None
+        history = await _load_messages(db, conv_id)
+        return await _stream_turn_response(
+            db=db,
+            conv_id=conv_id,
+            user_id=user_id,
+            correlation_id=correlation_id,
+            turn_key=turn_key,
+            message_content=message_content,
+            history=history,
+            image=None,
+            persisted_document=None,
+            is_new=False,
+        )
+
     persisted_document: Document | None = None
     if ingested_document is not None:
         persisted_document = await _persist_document(
@@ -895,8 +1041,37 @@ async def send_message(
         )
     await db.commit()
 
+    return await _stream_turn_response(
+        db=db,
+        conv_id=conv_id,
+        user_id=user_id,
+        correlation_id=correlation_id,
+        turn_key=turn_key,
+        message_content=message_content,
+        history=None,
+        image=image,
+        persisted_document=persisted_document,
+        is_new=is_new,
+    )
+
+
+async def _stream_turn_response(
+    *,
+    db: AsyncSession,
+    conv_id: str,
+    user_id: str,
+    correlation_id: str | None,
+    turn_key: str,
+    message_content: str,
+    history: list[dict[str, Any]] | None,
+    image: ValidatedImage | None,
+    persisted_document: Document | None,
+    is_new: bool,
+) -> StreamingResponse:
+    """Build the turn state and stream one generation (normal or regenerated)."""
     # Load history and build graph state.
-    history = await _load_messages(db, conv_id)
+    if history is None:
+        history = await _load_messages(db, conv_id)
 
     # First exchange = history holds at most the user message just saved.
     # This (not conversation_id == "new") is the titling trigger: the UI
@@ -948,6 +1123,10 @@ async def send_message(
         user_message=None if has_image or has_document_context else message_content,
     )
 
+    # Registered before the response starts streaming so the cancel
+    # endpoint can signal this turn from its first delta (issue #65).
+    cancel_event = _register_generation(conv_id)
+
     async def event_stream() -> AsyncGenerator[str, None]:
         start = time.perf_counter()
         full_response = ""
@@ -957,6 +1136,7 @@ async def send_message(
         generation_done = False
         completion_done = False
         reserve_ok = False
+        user_cancelled = False
 
         async def _finalize_turn(
             session: AsyncSession, *, check_existing: bool = False
@@ -989,12 +1169,20 @@ async def send_message(
             # Persist the assistant message before `done` so the turn
             # is durable even if the client disconnects mid-stream.
             persisted_now = False
-            if full_response and not error:
+            assistant_message_id: str | None = None
+            if full_response and (not error or user_cancelled):
                 already = check_existing and await _assistant_reply_persisted(
                     session, conv_id, full_response
                 )
                 if not already:
-                    await _save_message(session, conv_id, "assistant", full_response)
+                    saved = await _save_message(
+                        session,
+                        conv_id,
+                        "assistant",
+                        full_response,
+                        interrupted=user_cancelled,
+                    )
+                    assistant_message_id = str(saved.id)
                     persisted_now = True
 
                 # After the FIRST assistant reply, schedule title
@@ -1004,7 +1192,7 @@ async def send_message(
                 # from inside this streaming generator was unreliable:
                 # the task was added after the StreamingResponse had
                 # already been returned (issue #99).
-                if is_first_exchange and persisted_now:
+                if is_first_exchange and persisted_now and not user_cancelled:
                     schedule_title_after_first_reply(
                         conversation_id=conv_id,
                         user_id=user_id,
@@ -1040,6 +1228,16 @@ async def send_message(
                     )
                 )
                 should_settle = reserve_entry.scalar_one_or_none() is not None
+            # Cancel settle (issue #65): charge only what was consumed.
+            # The provider reports usage only at stream end, so a
+            # mid-stream cancel usually has no real usage — estimate
+            # output tokens from the partial text and label the
+            # estimate in the audit instead of inventing real usage.
+            settle_tokens = total_tokens or None
+            tokens_estimated = False
+            if user_cancelled and not settle_tokens and full_response:
+                settle_tokens = max(1, -(-len(full_response) // 4))
+                tokens_estimated = True
             if should_settle:
                 try:
                     await credits.settle_turn(
@@ -1048,14 +1246,15 @@ async def send_message(
                         conversation_id=conv_id,
                         correlation_id=correlation_id or turn_key,
                         turn_key=turn_key,
-                        tokens_used=total_tokens or None,
+                        tokens_used=settle_tokens,
                         model=served_model,
                         tool_names=[
                             tr.get("tool_name")
                             for tr in (state.get("tool_results") or [])
                             if tr.get("tool_name")
                         ],
-                        stream_error=bool(error),
+                        stream_error=bool(error)
+                        or (user_cancelled and not settle_tokens),
                     )
                 except Exception as exc:  # noqa: BLE001 - audited below
                     await session.rollback()
@@ -1106,6 +1305,24 @@ async def send_message(
                     ),
                 )
 
+            if user_cancelled:
+                await _audit(
+                    session,
+                    "generation_cancelled",
+                    conv_id,
+                    user_id,
+                    correlation_id,
+                    tokens_used=settle_tokens,
+                    cost_cents=credits.actual_cost_cents(settle_tokens),
+                    model=served_model,
+                    event_metadata={
+                        "turn_key": turn_key,
+                        "message_id": assistant_message_id,
+                        "tokens_estimated": tokens_estimated,
+                        "partial_chars": len(full_response),
+                    },
+                )
+
             await _audit(
                 session,
                 "message_completed",
@@ -1114,10 +1331,11 @@ async def send_message(
                 correlation_id,
                 status_value="failed" if error else "succeeded",
                 error_message=error,
-                tokens_used=total_tokens or None,
+                tokens_used=settle_tokens if user_cancelled else total_tokens or None,
                 model=served_model,
                 event_metadata={
                     "turn_key": turn_key,
+                    **({"cancelled": True} if user_cancelled else {}),
                     **(
                         {"vision_fallback_used": True, "primary_model": turn_model}
                         if vision_fallback_used
@@ -1142,9 +1360,13 @@ async def send_message(
         except asyncio.CancelledError:
             # Disconnected during the reserve: still record the one
             # completion event (background finalize checks whether
-            # the reserve committed before settling).
-            error = "client disconnected"
+            # the reserve committed before settling). A user cancel
+            # signalled during the reserve finalizes as a cancellation,
+            # not as a disconnect error (issue #65).
+            user_cancelled = cancel_event.is_set()
+            error = None if user_cancelled else "client disconnected"
             _schedule_background_finalize(_finalize_turn)
+            _unregister_generation(conv_id, cancel_event)
             raise
         reserve_ok = reserve.ok
         if not reserve.ok:
@@ -1180,6 +1402,7 @@ async def send_message(
                     )
                 },
             )
+            _unregister_generation(conv_id, cancel_event)
             return
 
 
@@ -1194,29 +1417,42 @@ async def send_message(
                 # attachment is the subject of the turn, and untrusted
                 # image/PDF content must not be able to steer tool
                 # calls or blur the attachment audit.
-                async for kind, item in _stream_with_heartbeats(
+                first_pass = _stream_with_heartbeats(
                     llm_stream(
                         state,
                         tools=None if has_image or has_document_context else TOOLS,
                         model=turn_model,
                         system_prompt=turn_system_prompt,
-                    )
-                ):
-                    if kind == "heartbeat":
-                        yield _SSE_HEARTBEAT
-                        continue
-                    delta, accumulated, calls = item
-                    full_response = accumulated
-                    tool_calls = calls or []
-                    yield _sse("token", delta)
-                    await asyncio.sleep(0)
+                    ),
+                    cancel_event=cancel_event,
+                )
+                try:
+                    async for kind, item in first_pass:
+                        if cancel_event.is_set():
+                            user_cancelled = True
+                            break
+                        if kind == "heartbeat":
+                            yield _SSE_HEARTBEAT
+                            continue
+                        delta, accumulated, calls = item
+                        full_response = accumulated
+                        tool_calls = calls or []
+                        yield _sse("token", delta)
+                        await asyncio.sleep(0)
+                finally:
+                    # Closing the heartbeat stream cancels the producer,
+                    # which aborts the provider request (issue #65:
+                    # cancellation must stop spend, not just hide it).
+                    await first_pass.aclose()
+                if cancel_event.is_set():
+                    user_cancelled = True
                 total_tokens += state.get("tokens_used") or 0
                 state["tokens_used"] = None
 
                 # If the LLM requested tools, execute them and feed
                 # results back for a final answer pass (single tool
                 # round-trip in M3).
-                if tool_calls and not error:
+                if tool_calls and not error and not user_cancelled:
                     state["tool_calls"] = tool_calls
 
                     # Audit: tool_call_started for each requested tool
@@ -1238,6 +1474,7 @@ async def send_message(
                     # Tool execution can take seconds (web search);
                     # heartbeat while waiting so the stream stays alive.
                     tool_task = asyncio.ensure_future(tool_execute(state))
+                    executed = None
                     try:
                         while True:
                             done, _pending = await asyncio.wait(
@@ -1246,11 +1483,33 @@ async def send_message(
                             if done:
                                 executed = tool_task.result()
                                 break
+                            if cancel_event.is_set():
+                                user_cancelled = True
+                                break
                             yield _SSE_HEARTBEAT
                     finally:
                         if not tool_task.done():
                             tool_task.cancel()
-                    tool_results = executed.get("tool_results") or []
+                    if user_cancelled:
+                        # Close the audit lifecycle for tools that were
+                        # started but will never report a result.
+                        for tr in state["tool_calls"]:
+                            await _audit(
+                                db,
+                                "tool_call_failed",
+                                conv_id,
+                                user_id,
+                                correlation_id,
+                                status_value="failed",
+                                error_message="generation cancelled by user",
+                                tool_name=tr.get("function", {}).get(
+                                    "name", "unknown"
+                                ),
+                            )
+                        await db.commit()
+                        tool_results = []
+                    else:
+                        tool_results = (executed or {}).get("tool_results") or []
 
                     # Persist tool call + result records for audit
                     # reconstruction.
@@ -1321,30 +1580,41 @@ async def send_message(
                         tr.get("tool_name") in {"web_search", "web_scrape"}
                         for tr in tool_results
                     )
-                    async for kind, item in _stream_with_heartbeats(
-                        llm_stream(
-                            state,
-                            model=turn_model,
-                            system_prompt=(
-                                turn_system_prompt
-                                or (
-                                    WEB_SEARCH_ANSWER_SYSTEM_PROMPT
-                                    if has_web_result
-                                    else None
-                                )
+                    if not user_cancelled:
+                        second_pass = _stream_with_heartbeats(
+                            llm_stream(
+                                state,
+                                model=turn_model,
+                                system_prompt=(
+                                    turn_system_prompt
+                                    or (
+                                        WEB_SEARCH_ANSWER_SYSTEM_PROMPT
+                                        if has_web_result
+                                        else None
+                                    )
+                                ),
                             ),
+                            cancel_event=cancel_event,
                         )
-                    ):
-                        if kind == "heartbeat":
-                            yield _SSE_HEARTBEAT
-                            continue
-                        delta, accumulated, _calls = item
-                        full_response = accumulated
-                        yield _sse("token", delta)
-                        await asyncio.sleep(0)
-                    total_tokens += state.get("tokens_used") or 0
+                        try:
+                            async for kind, item in second_pass:
+                                if cancel_event.is_set():
+                                    user_cancelled = True
+                                    break
+                                if kind == "heartbeat":
+                                    yield _SSE_HEARTBEAT
+                                    continue
+                                delta, accumulated, _calls = item
+                                full_response = accumulated
+                                yield _sse("token", delta)
+                                await asyncio.sleep(0)
+                        finally:
+                            await second_pass.aclose()
+                        if cancel_event.is_set():
+                            user_cancelled = True
+                        total_tokens += state.get("tokens_used") or 0
 
-                if not error and tool_results:
+                if not error and not user_cancelled and tool_results:
                     web_footer = _web_citation_footer(tool_results, full_response)
                     web_note = _web_failure_note(tool_results, full_response)
                     addition = web_footer or web_note
@@ -1357,7 +1627,12 @@ async def send_message(
                             yield _sse("token", full_response)
                         await asyncio.sleep(0)
 
-                if full_response and not error and has_document_context:
+                if (
+                    full_response
+                    and not error
+                    and not user_cancelled
+                    and has_document_context
+                ):
                     footer = _document_citation_footer(ranked_chunks, visual_pages)
                     if footer and "Fontes do documento:" not in full_response:
                         full_response += footer
@@ -1374,15 +1649,22 @@ async def send_message(
             # so complete the turn in the background — settle credits
             # and record the one message_completed event (issue #10).
             cancelled = True
-            if error is None and not generation_done:
+            if cancel_event.is_set():
+                user_cancelled = True
+                error = None
+            elif error is None and not generation_done:
                 error = "client disconnected"
             _schedule_background_finalize(_finalize_turn)
             raise
         finally:
+            _unregister_generation(conv_id, cancel_event)
             if not completion_done and not cancelled:
                 # GeneratorExit (aclose) or an unexpected finalize
                 # failure: still guarantee the completion audit.
-                if error is None and not generation_done:
+                if cancel_event.is_set():
+                    user_cancelled = True
+                    error = None
+                elif error is None and not generation_done:
                     error = "client disconnected"
                 _schedule_background_finalize(_finalize_turn)
 
@@ -1395,6 +1677,114 @@ async def send_message(
     return StreamingResponse(
         event_stream(), media_type="text/event-stream", headers=_SSE_HEADERS
     )
+
+
+
+
+@router.post("/{conversation_id}/cancel")
+async def cancel_generation(
+    conversation_id: str,
+    request: Request,
+    current_user = Depends(get_current_manager),
+    db: AsyncSession = Depends(get_db),
+):
+    """Signal the active generation to stop (issue #65).
+
+    The streaming generator observes the signal, stops consuming the
+    provider stream, persists the partial reply as interrupted,
+    audits ``generation_cancelled`` and settles only the consumed
+    tokens. Returns ``{"cancelled": false}`` when no generation is
+    active — a missed cancel is reported, never faked.
+    """
+    user_id = str(current_user.id)
+    conv_id = await _ensure_conversation(db, user_id, conversation_id, None)
+    return {"cancelled": _request_generation_cancel(conv_id)}
+
+
+@router.post("/{conversation_id}/edit-last")
+async def edit_last_message(
+    conversation_id: str,
+    body: EditLastIn,
+    request: Request,
+    current_user = Depends(get_current_manager),
+    db: AsyncSession = Depends(get_db),
+):
+    """Replace the last user message text (issue #65).
+
+    Records ``message_edited`` with the previous text hash and marks
+    the replaced assistant reply superseded (out of the visible
+    thread, kept for audit). Regeneration itself is a separate
+    ``POST /message`` with ``regenerate: true`` so the streaming
+    contract stays single-sourced. Blocked while a generation is
+    active (409) and when there is no user message to edit (404).
+    """
+    correlation_id = getattr(request.state, "correlation_id", None)
+    user_id = str(current_user.id)
+    conv_id = await _ensure_conversation(db, user_id, conversation_id, None)
+    if _generation_active(conv_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Não é possível editar durante uma geração em andamento.",
+        )
+    new_text = body.content.strip()
+    if not new_text:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mensagem vazia. Escreva o novo texto da mensagem.",
+        )
+    last_user = await _last_user_message(db, conv_id)
+    if last_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Não há mensagem do usuário para editar.",
+        )
+    previous_text = _message_text(last_user)
+    if new_text == previous_text:
+        return {"edited": False, "message_id": str(last_user.id)}
+    previous_hash = hashlib.sha256(previous_text.encode("utf-8")).hexdigest()
+
+    text_parts = [
+        part for part in (last_user.parts or []) if part.type == "text"
+    ]
+    if text_parts:
+        text_parts[0].content = new_text
+        for extra in text_parts[1:]:
+            extra.content = ""
+    else:
+        db.add(
+            MessagePart(
+                message_id=str(last_user.id),
+                type="text",
+                content=new_text,
+                order_index=0,
+            )
+        )
+
+    # The replaced exchange leaves the visible thread: every later
+    # non-superseded message (the assistant reply) is superseded.
+    later = await db.execute(
+        select(Message).where(
+            Message.conversation_id == conv_id,
+            Message.order_number > last_user.order_number,
+            Message.superseded.is_(False),
+        )
+    )
+    for message in later.scalars().all():
+        message.superseded = True
+
+    await _audit(
+        db,
+        "message_edited",
+        conv_id,
+        user_id,
+        correlation_id,
+        event_metadata={
+            "message_id": str(last_user.id),
+            "previous_text_hash": previous_hash,
+        },
+    )
+    await db.commit()
+    return {"edited": True, "message_id": str(last_user.id)}
 
 
 @router.get("/{conversation_id}/stream")
