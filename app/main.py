@@ -20,6 +20,7 @@ from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.conversations import router as conversations_router
 from app.api.routes.health import router as health_router
+from app.api.routes.shares import router as shares_router
 from app.api.routes.uploads import router as uploads_router
 from app.db.models import AuditEvent
 from app.db.session import session_scope
@@ -42,6 +43,7 @@ app.include_router(auth_router, prefix="/api")
 app.include_router(chat_router, prefix="/api")
 app.include_router(conversations_router, prefix="/api")
 app.include_router(health_router, prefix="/api")
+app.include_router(shares_router, prefix="/api")
 app.include_router(uploads_router, prefix="/api")
 
 # Serve frontend static assets (JS/CSS from Vite build).
