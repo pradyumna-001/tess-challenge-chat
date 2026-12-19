@@ -67,13 +67,14 @@ async def web_scrape(
     ``client`` allows dependency injection in tests (defaults to a module-level
     httpx client with the 15s hard timeout).
     """
+    requested_url = str(url)
     http = client or httpx.AsyncClient(timeout=_TIMEOUT_SECONDS)
     owns_client = client is None
     try:
         if not settings.TAVILY_API_KEY:
             return WebScrapeOutput(
                 results=[],
-                source_url=None,
+                source_url=requested_url,
                 title=None,
                 fetched_at=_now_iso(),
                 error="tavily_api_key_not_configured",
@@ -91,7 +92,7 @@ async def web_scrape(
         except httpx.TimeoutException:
             return WebScrapeOutput(
                 results=[],
-                source_url=None,
+                source_url=requested_url,
                 title=None,
                 fetched_at=_now_iso(),
                 error=f"tavily extract timed out after {_TIMEOUT_SECONDS}s",
@@ -100,7 +101,7 @@ async def web_scrape(
         except httpx.RequestError as exc:
             return WebScrapeOutput(
                 results=[],
-                source_url=None,
+                source_url=requested_url,
                 title=None,
                 fetched_at=_now_iso(),
                 error=f"tavily extract request failed: {exc}",
@@ -110,7 +111,7 @@ async def web_scrape(
         if response.status_code != 200:
             return WebScrapeOutput(
                 results=[],
-                source_url=None,
+                source_url=requested_url,
                 title=None,
                 fetched_at=_now_iso(),
                 error=f"tavily extract API returned HTTP {response.status_code}",
@@ -122,63 +123,96 @@ async def web_scrape(
         except (json.JSONDecodeError, ValueError):
             return WebScrapeOutput(
                 results=[],
-                source_url=None,
+                source_url=requested_url,
                 title=None,
                 fetched_at=_now_iso(),
                 error=f"tavily extract returned non-JSON body (HTTP {response.status_code})",
                 error_type="tool_provider_error",
             )
-        raw_results = data.get("results", []) or []
-        if not raw_results:
+        # Defensive parsing (issue #7, same standard as web_search #6):
+        # the provider payload is untrusted shape-wise — a non-dict
+        # body, non-list results, or non-dict rows must degrade to a
+        # typed error, never raise into the chat turn.
+        if not isinstance(data, dict):
             return WebScrapeOutput(
                 results=[],
-                source_url=None,
-                title=data.get("answer"),
+                source_url=requested_url,
+                title=None,
                 fetched_at=_now_iso(),
-                error="no content extracted for URL",
-                error_type="tool_no_results",
+                error="tavily extract returned an unexpected payload",
+                error_type="tool_provider_error",
             )
+        raw_results = data.get("results", []) or []
+        if not isinstance(raw_results, list):
+            raw_results = []
 
         results: list[WebScrapeResult] = []
+        remaining_chars = _MAX_CONTENT_CHARS
         for item in raw_results:
-            raw_content = item.get("content") or ""
+            if not isinstance(item, dict):
+                continue
+            raw_content = str(item.get("content") or "")
             # A dead/unreachable URL can come back as a result row with
             # empty content. That is a failed extraction, not a success:
             # skip empty rows so the no-results path below reports it as
             # a typed tool_no_results error (issue #43 sad path).
             if not raw_content.strip():
                 continue
-            content = raw_content[:_MAX_CONTENT_CHARS]
-            if len(raw_content) > _MAX_CONTENT_CHARS:
+            if remaining_chars <= 0:
+                break
+            content = raw_content[:remaining_chars]
+            if len(raw_content) > remaining_chars:
                 content += " … [truncated]"
+            remaining_chars = max(0, remaining_chars - len(raw_content))
+            result_url = str(item.get("url") or "").strip() or requested_url
             results.append(
                 WebScrapeResult(
-                    title=item.get("title") or "",
-                    url=item.get("url") or str(url),
+                    title=str(item.get("title") or "").strip() or result_url,
+                    url=result_url,
                     content=content,
                 )
             )
 
         if not results:
+            # Tavily Extract reports per-URL failures in failed_results;
+            # surface the provider's reason (bounded) so the degraded
+            # answer can say *why* the page could not be read.
+            reason = _failed_results_reason(data.get("failed_results"))
+            error = "no content extracted for URL"
+            if reason:
+                error = f"{error}: {reason}"
             return WebScrapeOutput(
                 results=[],
-                source_url=None,
-                title=data.get("answer"),
+                source_url=requested_url,
+                title=None,
                 fetched_at=_now_iso(),
-                error="no content extracted for URL",
+                error=error,
                 error_type="tool_no_results",
             )
 
         first = results[0]
         return WebScrapeOutput(
             results=results,
-            source_url=first.url if first else str(url),
-            title=first.title if first else None,
+            source_url=first.url,
+            title=first.title,
             fetched_at=_now_iso(),
         )
     finally:
         if owns_client:
             await http.aclose()
+
+
+def _failed_results_reason(failed_results: Any) -> str:
+    """Bounded provider reason from Tavily's ``failed_results`` rows."""
+    if not isinstance(failed_results, list):
+        return ""
+    for item in failed_results:
+        if not isinstance(item, dict):
+            continue
+        reason = str(item.get("error") or "").strip()
+        if reason:
+            return reason[:200]
+    return ""
 
 
 def _now_iso() -> str:

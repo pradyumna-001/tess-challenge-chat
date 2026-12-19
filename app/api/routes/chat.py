@@ -535,23 +535,68 @@ def _web_citation_footer(
 def _web_failure_note(
     tool_results: list[dict[str, Any]], full_response: str
 ) -> str:
-    """Legible fallback note when web search failed and the answer hides it."""
-    failed = [
+    """Legible fallback note when a web tool failed and the answer hides it.
+
+    Covers web_search (issue #6) and web_scrape (issue #7): a failed
+    page extraction must surface as a visible degraded answer, never
+    as a silent answer from memory.
+    """
+    failed_search = [
         result
         for result in tool_results
         if result.get("tool_name") == "web_search" and result.get("error")
     ]
-    if not failed:
+    failed_scrape = [
+        result
+        for result in tool_results
+        if result.get("tool_name") == "web_scrape" and result.get("error")
+    ]
+    if not failed_search and not failed_scrape:
         return ""
     lowered = full_response.lower()
+    failure_words = (
+        "falh" in lowered
+        or "não foi possível" in lowered
+        or "nao foi possivel" in lowered
+        or "não consegui" in lowered
+        or "nao consegui" in lowered
+        or "could not" in lowered
+        or "failed" in lowered
+        or "unable" in lowered
+    )
     acknowledged = (
-        ("busca" in lowered and ("falh" in lowered or "não foi possível" in lowered or "nao foi possivel" in lowered or "não consegui" in lowered or "nao consegui" in lowered))
-        or ("search" in lowered and ("could not" in lowered or "failed" in lowered or "unable" in lowered))
+        (("busca" in lowered or "search" in lowered) and failure_words)
+        or (
+            (
+                "extra" in lowered
+                or "página" in lowered
+                or "pagina" in lowered
+                or "scrape" in lowered
+                or "acess" in lowered
+            )
+            and failure_words
+        )
         or "sem fontes atuais" in lowered
     )
     if acknowledged:
         return ""
-    error_type = str(failed[0].get("error_type") or "")
+    if failed_scrape:
+        error_type = str(failed_scrape[0].get("error_type") or "")
+        if error_type == "tool_timeout":
+            reason = "a extração da página excedeu o tempo limite"
+        elif error_type == "tool_no_results":
+            reason = "não foi possível extrair conteúdo da página"
+        elif error_type == "tool_configuration_error":
+            reason = "a extração de páginas não está configurada"
+        elif error_type == "tool_invalid_input":
+            reason = "a URL da página é inválida"
+        else:
+            reason = "a extração da página falhou"
+        return (
+            f"\n\nObservação: {reason}; esta resposta não foi fundamentada "
+            "no conteúdo da página."
+        )
+    error_type = str(failed_search[0].get("error_type") or "")
     if error_type == "tool_timeout":
         reason = "a busca na web excedeu o tempo limite"
     elif error_type == "tool_no_results":

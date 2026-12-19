@@ -122,3 +122,59 @@ async def test_tool_execute_web_search_returns_sources(monkeypatch):
     assert tr["error"] is None
     assert tr["sources"] == [{"title": "Fonte", "url": "https://example.com/fonte"}]
     assert "https://example.com/fonte" in tr["content"]
+
+
+@pytest.mark.asyncio
+async def test_tool_execute_web_scrape_returns_sources(monkeypatch):
+    """web_scrape results carry structured sources like web_search (#7)."""
+    import app.graph.nodes as nodes_mod
+    from app.tools.web_scrape import WebScrapeOutput, WebScrapeResult
+
+    async def _fake_scrape(url, client=None):
+        return WebScrapeOutput(
+            results=[
+                WebScrapeResult(
+                    title="Página Exemplo",
+                    url="https://example.com/pagina",
+                    content="conteúdo extraído",
+                )
+            ],
+            source_url="https://example.com/pagina",
+            title="Página Exemplo",
+            fetched_at="2026-12-19T00:00:00+00:00",
+        )
+
+    monkeypatch.setattr(nodes_mod, "_web_scrape_fn", _fake_scrape)
+    state = _state_with_tool_call(
+        "web_scrape", '{"url": "https://example.com/pagina"}'
+    )
+    result = await tool_execute(state)
+
+    tr = result["tool_results"][0]
+    assert tr["error"] is None
+    assert tr["sources"] == [
+        {"title": "Página Exemplo", "url": "https://example.com/pagina"}
+    ]
+    assert "https://example.com/pagina" in tr["content"]
+
+
+@pytest.mark.asyncio
+async def test_tool_execute_web_scrape_invalid_url_never_calls_provider(
+    monkeypatch,
+):
+    """An invalid URL is a typed input error before any Tavily call (#7)."""
+    import app.graph.nodes as nodes_mod
+
+    calls = []
+
+    async def _fake_scrape(url, client=None):
+        calls.append(url)
+        raise AssertionError("provider must not be called for invalid URL")
+
+    monkeypatch.setattr(nodes_mod, "_web_scrape_fn", _fake_scrape)
+    state = _state_with_tool_call("web_scrape", '{"url": "not a url"}')
+    result = await tool_execute(state)
+
+    tr = result["tool_results"][0]
+    assert tr["error_type"] == "tool_invalid_input"
+    assert calls == []
