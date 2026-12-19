@@ -32,8 +32,10 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install libpq for asyncpg/psycopg at runtime
-RUN apt-get update && apt-get install -y --no-install-recommends libpq5 && \
+# Install libpq for asyncpg/psycopg at runtime, plus Tesseract for
+# local OCR of scanned PDF pages (issue #123; por+eng language data)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq5 tesseract-ocr tesseract-ocr-por && \
     rm -rf /var/lib/apt/lists/*
 
 ENV VIRTUAL_ENV=/opt/venv
