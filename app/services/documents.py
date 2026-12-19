@@ -1,12 +1,15 @@
-"""PDF ingestion for chat documents (issue #10).
+"""PDF ingestion for chat documents (issues #10 and #123).
 
 The service is deliberately small and deterministic:
 
 - validate the data URL / bytes legibly in PT-BR;
 - extract text per page with PyMuPDF;
 - split page text into citation-sized chunks that keep ``page_number``;
-- render low-text pages to PNG data URLs so scanned/visual PDFs can be
-  analyzed by the vision model (no OCR dependency);
+- for low-text (scanned/image) pages, run local OCR (Tesseract, issue
+  #123) so the recovered text joins the same chunking/RAG pipeline with
+  page citations — zero provider cost and no vision-provider dependency;
+- only when OCR recovers no usable text, render the page to a PNG data
+  URL so the vision model remains a secondary path for visual pages;
 - rank chunks for a question with simple keyword matching (the issue's
   declared retrieval model) and produce short excerpts for citations.
 
@@ -20,9 +23,12 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+import shutil
+import subprocess
 import unicodedata
 from contextlib import suppress
 from dataclasses import dataclass, field
+from typing import Any
 
 MAX_PDF_BYTES = 10 * 1024 * 1024
 MAX_PAGES = 50
@@ -36,6 +42,24 @@ MAX_RENDERED_PAGE_BYTES = 2 * 1024 * 1024
 # vision provider's content-safety screening fail with a transient 503
 # (issue #10 live proof, 18/12/2026); 1024px keeps shapes/text legible.
 MAX_RENDERED_PAGE_DIMENSION = 1024
+# Local OCR (issue #123): scanned pages are OCRed with Tesseract inside
+# the container instead of depending on the vision provider, whose
+# fallback timed out repeatedly on the 18/12/2026 scanned-PDF proofs.
+# OCR renders at a higher resolution than the vision path (~300 dpi
+# class) and is bounded per page and per document so a hostile PDF
+# cannot stall ingestion. When the binary is absent (e.g. CI), OCR
+# yields "" and the previous visual-page behavior is preserved.
+MAX_OCR_PAGES = 10
+MAX_OCR_RENDERED_DIMENSION = 2400
+MAX_OCR_RENDERED_BYTES = 8 * 1024 * 1024
+OCR_TIMEOUT_SECONDS = 20
+# A scanned page whose only text is a short title (the #123 proof
+# fixture's "TRILHA PDF TESTE 2026" is 21 chars) must still take the
+# OCR/text path, so the OCR acceptance bar is lower than the native
+# text threshold — but it requires real words, not OCR noise from a
+# figure-only page.
+OCR_MIN_TEXT_CHARS = 10
+OCR_MIN_WORDS = 2
 
 _STOPWORDS = {
     "a", "ao", "aos", "as", "com", "como", "da", "das", "de", "do", "dos",
@@ -70,6 +94,7 @@ class IngestedPdf:
     chunks: list[PdfChunk]
     visual_pages: list[VisualPage] = field(default_factory=list)
     text_pages: int = 0
+    ocr_pages: int = 0
     truncated: bool = False
 
     @property
@@ -211,6 +236,74 @@ def rank_chunks(
     return ranked[:limit]
 
 
+def _ocr_png_bytes(png: bytes) -> str:
+    """OCR a rendered page PNG with local Tesseract (issue #123).
+
+    Returns the recovered text, or "" when Tesseract is unavailable or
+    fails — OCR is a best-effort local path and must never break
+    ingestion; the caller falls back to the visual page. Kept as a
+    module-level function so tests can stub it without the binary.
+    """
+    if not png:
+        return ""
+    binary = shutil.which("tesseract")
+    if not binary:
+        return ""
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [binary, "stdin", "stdout", "-l", "por+eng", "--psm", "6"],
+            input=png,
+            capture_output=True,
+            timeout=OCR_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except Exception:
+        return ""
+    if completed.returncode != 0:
+        return ""
+    text = completed.stdout.decode("utf-8", errors="replace")
+    lines = [line.strip() for line in text.splitlines()]
+    return "\n".join(line for line in lines if line).strip()
+
+
+def _render_page_png(
+    page: Any,
+    fitz: Any,
+    max_dimension: int,
+    preferred_zoom: float = 1.5,
+    max_bytes: int = MAX_RENDERED_PAGE_BYTES,
+) -> bytes:
+    """Render a page to PNG bytes capped at ``max_dimension`` px."""
+    rect = getattr(page, "rect", None)
+    largest_side = max(
+        float(getattr(rect, "width", 0) or 0),
+        float(getattr(rect, "height", 0) or 0),
+    )
+    base_zoom = preferred_zoom
+    if largest_side > 0:
+        base_zoom = min(base_zoom, max_dimension / largest_side)
+    for zoom in (base_zoom, base_zoom * 0.7):
+        try:
+            pixmap = page.get_pixmap(
+                matrix=fitz.Matrix(zoom, zoom), alpha=False
+            )
+            png = pixmap.tobytes("png")
+        except Exception:
+            png = b""
+        if png and len(png) <= max_bytes:
+            return png
+    return b""
+
+
+def _ocr_text_usable(ocr_text: str) -> bool:
+    """True when OCR recovered real words worth citing (issue #123)."""
+    stripped = ocr_text.strip()
+    if len(stripped) < OCR_MIN_TEXT_CHARS:
+        return False
+    words = re.findall(r"[A-Za-zÀ-ÿ0-9]{2,}", stripped)
+    return len(words) >= OCR_MIN_WORDS
+
+
 def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf:
     """Parse PDF bytes into page chunks and rendered visual pages."""
     name = filename or "documento.pdf"
@@ -249,6 +342,8 @@ def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf
         chunks: list[PdfChunk] = []
         visual_pages: list[VisualPage] = []
         text_pages = 0
+        ocr_pages = 0
+        ocr_attempts = 0
         total_chars = 0
         truncated = page_count > MAX_PAGES
 
@@ -272,52 +367,67 @@ def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf
             page_chunks = _chunk_page_text(page_number, text) if stripped else []
             if len(stripped) >= VISUAL_TEXT_THRESHOLD:
                 text_pages += 1
-            if page_chunks:
                 chunks.extend(page_chunks)
-            if len(stripped) < VISUAL_TEXT_THRESHOLD:
-                if not page_chunks:
-                    chunks.append(
-                        PdfChunk(
-                            page_number=page_number,
-                            text="[Página visual sem texto extraível]",
-                        )
+            else:
+                # Low-text page (issue #123): local OCR first. Recovered
+                # text joins the same chunking/RAG pipeline with page
+                # citations; the vision path stays secondary for pages
+                # OCR cannot read (figures, handwriting, binary absent).
+                ocr_text = ""
+                # Bound OCR *attempts*, not just successes: a PDF of
+                # unreadable pages must not pay the OCR timeout per page.
+                if ocr_attempts < MAX_OCR_PAGES:
+                    ocr_attempts += 1
+                    ocr_png = _render_page_png(
+                        page,
+                        fitz,
+                        MAX_OCR_RENDERED_DIMENSION,
+                        preferred_zoom=3.0,
+                        max_bytes=MAX_OCR_RENDERED_BYTES,
                     )
-                if len(visual_pages) < MAX_VISUAL_PAGES:
-                    png = b""
-                    rect = getattr(page, "rect", None)
-                    largest_side = max(
-                        float(getattr(rect, "width", 0) or 0),
-                        float(getattr(rect, "height", 0) or 0),
-                    )
-                    base_zoom = 1.5
-                    if largest_side > 0:
-                        base_zoom = min(
-                            1.5, MAX_RENDERED_PAGE_DIMENSION / largest_side
+                    if ocr_png:
+                        remaining = max(
+                            0, MAX_TOTAL_TEXT_CHARS - total_chars
                         )
-                    for zoom in (base_zoom, base_zoom * 0.7):
-                        try:
-                            pixmap = page.get_pixmap(
-                                matrix=fitz.Matrix(zoom, zoom), alpha=False
-                            )
-                            png = pixmap.tobytes("png")
-                        except Exception:
-                            png = b""
-                        if png and len(png) <= MAX_RENDERED_PAGE_BYTES:
-                            break
-                    if png and len(png) <= MAX_RENDERED_PAGE_BYTES:
-                        visual_pages.append(
-                            VisualPage(
+                        ocr_text = _ocr_png_bytes(ocr_png)[
+                            : min(MAX_TEXT_CHARS_PER_PAGE, remaining)
+                        ]
+                if _ocr_text_usable(ocr_text):
+                    ocr_pages += 1
+                    text_pages += 1
+                    total_chars += len(ocr_text)
+                    chunks.extend(_chunk_page_text(page_number, ocr_text))
+                    # Keep any native short text the OCR missed.
+                    if stripped and stripped not in ocr_text:
+                        chunks.extend(page_chunks)
+                else:
+                    if page_chunks:
+                        chunks.extend(page_chunks)
+                    else:
+                        chunks.append(
+                            PdfChunk(
                                 page_number=page_number,
-                                data_url=(
-                                    "data:image/png;base64,"
-                                    + base64.b64encode(png).decode("ascii")
-                                ),
+                                text="[Página visual sem texto extraível]",
                             )
                         )
+                    if len(visual_pages) < MAX_VISUAL_PAGES:
+                        png = _render_page_png(
+                            page, fitz, MAX_RENDERED_PAGE_DIMENSION
+                        )
+                        if png and len(png) <= MAX_RENDERED_PAGE_BYTES:
+                            visual_pages.append(
+                                VisualPage(
+                                    page_number=page_number,
+                                    data_url=(
+                                        "data:image/png;base64,"
+                                        + base64.b64encode(png).decode("ascii")
+                                    ),
+                                )
+                            )
+                        else:
+                            truncated = True
                     else:
                         truncated = True
-                else:
-                    truncated = True
             if total_chars >= MAX_TOTAL_TEXT_CHARS:
                 truncated = True
                 break
@@ -331,6 +441,7 @@ def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf
             chunks=chunks,
             visual_pages=visual_pages,
             text_pages=text_pages,
+            ocr_pages=ocr_pages,
             truncated=truncated,
         )
     finally:

@@ -1,10 +1,11 @@
-"""Unit tests for PDF ingestion/retrieval (issue #10)."""
+"""Unit tests for PDF ingestion/retrieval (issues #10 and #123)."""
 
 import base64
 
 import fitz
 import pytest
 
+import app.services.documents as documents_mod
 from app.services.documents import (
     PdfValidationError,
     ingest_pdf_bytes,
@@ -103,6 +104,90 @@ def test_pdf_data_url_rejects_non_pdf_content():
         ingest_pdf_data_url(data_url, filename="falso.pdf")
 
     assert "não é um PDF válido" in str(exc.value)
+
+def _image_only_pdf_bytes() -> bytes:
+    """PDF whose only page is a rendered image (no text layer)."""
+    source = fitz.open()
+    page = source.new_page()
+    page.insert_text((72, 72), "TRILHA PDF TESTE 2026")
+    pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+    png = pixmap.tobytes("png")
+    source.close()
+
+    doc = fitz.open()
+    image_page = doc.new_page()
+    image_page.insert_image(image_page.rect, stream=png)
+    payload = doc.tobytes()
+    doc.close()
+    return payload
+
+
+def test_ocr_text_joins_chunk_pipeline_with_page_citation(monkeypatch):
+    monkeypatch.setattr(
+        documents_mod,
+        "_ocr_png_bytes",
+        lambda png: "TRILHA PDF TESTE 2026\nO prazo do documento escaneado e 42 dias.",
+    )
+
+    ingested = ingest_pdf_bytes(_image_only_pdf_bytes(), filename="scan.pdf")
+
+    assert ingested.ocr_pages == 1
+    assert ingested.text_pages == 1
+    assert ingested.visual_pages == []
+    page_one = [c for c in ingested.chunks if c.page_number == 1]
+    assert page_one
+    assert "TRILHA PDF TESTE 2026" in page_one[0].text
+
+    tuples = [
+        (ingested.filename, chunk.page_number, chunk.text)
+        for chunk in ingested.chunks
+    ]
+    ranked = rank_chunks(tuples, "Qual é o prazo do documento escaneado?")
+    assert ranked
+    assert ranked[0].page_number == 1
+    assert "42 dias" in ranked[0].excerpt
+
+
+def test_ocr_short_title_only_page_takes_text_path(monkeypatch):
+    # The #123 proof fixture's only text is its 21-char title; it must
+    # still be answered from OCR text with a page citation.
+    monkeypatch.setattr(
+        documents_mod, "_ocr_png_bytes", lambda png: "TRILHA PDF TESTE 2026"
+    )
+
+    ingested = ingest_pdf_bytes(_image_only_pdf_bytes(), filename="scan.pdf")
+
+    assert ingested.ocr_pages == 1
+    assert ingested.visual_pages == []
+    assert any(
+        "TRILHA PDF TESTE 2026" in chunk.text for chunk in ingested.chunks
+    )
+
+
+def test_ocr_empty_result_preserves_visual_page(monkeypatch):
+    monkeypatch.setattr(documents_mod, "_ocr_png_bytes", lambda png: "")
+
+    ingested = ingest_pdf_bytes(_image_only_pdf_bytes(), filename="scan.pdf")
+
+    assert ingested.ocr_pages == 0
+    assert ingested.text_pages == 0
+    assert ingested.visual_page_numbers == [1]
+
+
+def test_ocr_short_result_preserves_visual_page(monkeypatch):
+    monkeypatch.setattr(documents_mod, "_ocr_png_bytes", lambda png: "abc")
+
+    ingested = ingest_pdf_bytes(_image_only_pdf_bytes(), filename="scan.pdf")
+
+    assert ingested.ocr_pages == 0
+    assert ingested.visual_page_numbers == [1]
+
+
+def test_ocr_missing_binary_returns_empty(monkeypatch):
+    monkeypatch.setattr(documents_mod.shutil, "which", lambda name: None)
+
+    assert documents_mod._ocr_png_bytes(b"\x89PNG fake") == ""
+
 
 def test_rendered_visual_page_respects_dimension_cap():
     ingested = ingest_pdf_bytes(_scanned_pdf_bytes(), filename="scan.pdf")

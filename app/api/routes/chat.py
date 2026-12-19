@@ -834,6 +834,7 @@ async def send_message(
                 "size_bytes": ingested_document.size_bytes,
                 "page_count": ingested_document.page_count,
                 "text_pages": ingested_document.text_pages,
+                "ocr_pages": ingested_document.ocr_pages,
                 "visual_pages": ingested_document.visual_page_numbers,
                 "chunks": len(ingested_document.chunks),
                 "truncated": ingested_document.truncated,
