@@ -155,7 +155,9 @@ async def test_web_scrape_non_json_success_response_is_typed_provider_error(
     output = await web_scrape("https://example.com/q", client=client)
 
     assert output.results == []
-    assert output.source_url is None
+    # Errors preserve the requested URL as source_url for the audit
+    # trail (issue #7): a failed scrape still names its target page.
+    assert output.source_url == "https://example.com/q"
     assert output.title is None
     assert output.fetched_at
     assert output.error == "tavily extract returned non-JSON body (HTTP 200)"
@@ -237,3 +239,73 @@ async def test_web_scrape_skips_empty_rows_keeps_real_content():
     assert len(output.results) == 1
     assert output.results[0].title == "Real page"
     assert output.source_url == "https://example.com/real"
+
+
+@pytest.mark.asyncio
+async def test_web_scrape_non_dict_payload_is_typed_provider_error():
+    """A non-dict provider body degrades to a typed error, never raises (#7)."""
+    client = _FakeClient(_FakeResponse(200, ["not", "a", "dict"]))  # type: ignore[arg-type]
+    output = await web_scrape("https://example.com/q", client=client)
+
+    assert output.results == []
+    assert output.error_type == "tool_provider_error"
+    assert output.source_url == "https://example.com/q"
+
+
+@pytest.mark.asyncio
+async def test_web_scrape_failed_results_reason_surfaces():
+    """Tavily failed_results reason is surfaced in the typed error (#7)."""
+    client = _make_client(
+        {
+            "results": [],
+            "failed_results": [
+                {"url": "https://dead.example/x", "error": "Failed to fetch url"}
+            ],
+        }
+    )
+    output = await web_scrape("https://dead.example/x", client=client)
+
+    assert output.results == []
+    assert output.error_type == "tool_no_results"
+    assert "Failed to fetch url" in (output.error or "")
+    assert output.source_url == "https://dead.example/x"
+
+
+@pytest.mark.asyncio
+async def test_web_scrape_defensive_rows_and_title_fallback():
+    """Non-dict rows are skipped; missing title falls back to the URL (#7)."""
+    client = _make_client(
+        {
+            "results": [
+                "garbage-row",
+                {"content": "Extracted text without title or URL."},
+                {"title": 42, "url": "https://example.com/numeric", "content": 7},
+            ]
+        }
+    )
+    output = await web_scrape("https://example.com/page", client=client)
+
+    assert output.error is None
+    assert len(output.results) == 2
+    assert output.results[0].url == "https://example.com/page"
+    assert output.results[0].title == "https://example.com/page"
+    assert output.results[1].title == "42"
+    assert output.results[1].content == "7"
+
+
+@pytest.mark.asyncio
+async def test_web_scrape_total_content_cap_across_results():
+    """The 50k cap is shared across results, not per row (#7)."""
+    client = _make_client(
+        {
+            "results": [
+                {"title": "A", "url": "https://example.com/a", "content": "a" * 40_000},
+                {"title": "B", "url": "https://example.com/b", "content": "b" * 40_000},
+            ]
+        }
+    )
+    output = await web_scrape("https://example.com/a", client=client)
+
+    assert output.error is None
+    total = sum(len(r.content) for r in output.results)
+    assert total <= 50_000 + len(" … [truncated]")

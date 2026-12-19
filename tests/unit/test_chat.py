@@ -969,3 +969,36 @@ def test_web_failure_note_only_when_answer_hides_failure():
         tool_results, "Não consegui buscar agora; sem fontes atuais, não afirmo."
     )
     assert acknowledged == ""
+
+
+def test_web_scrape_citation_footer_and_failure_note():
+    """Scrape sources feed the Fontes footer; scrape failure is legible (#7)."""
+    success = [
+        {
+            "tool_name": "web_scrape",
+            "error": None,
+            "sources": [
+                {"title": "Página", "url": "https://example.com/pagina"}
+            ],
+        }
+    ]
+    footer = chat_mod._web_citation_footer(success, "A página diz 42.")
+    assert footer.startswith("\n\nFontes:")
+    assert "Página (https://example.com/pagina)" in footer
+
+    failed = [
+        {
+            "tool_name": "web_scrape",
+            "error": "no content extracted for URL: Failed to fetch url",
+            "error_type": "tool_no_results",
+            "source_url": "https://dead.example/x",
+        }
+    ]
+    note = chat_mod._web_failure_note(failed, "A resposta é 42.")
+    assert "não foi possível extrair conteúdo da página" in note
+    assert "não foi fundamentada no conteúdo da página" in note
+
+    acknowledged = chat_mod._web_failure_note(
+        failed, "Não consegui acessar a página agora, então não afirmo."
+    )
+    assert acknowledged == ""
