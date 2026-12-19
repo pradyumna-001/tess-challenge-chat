@@ -51,8 +51,15 @@ MAX_RENDERED_PAGE_DIMENSION = 1024
 # yields "" and the previous visual-page behavior is preserved.
 MAX_OCR_PAGES = 10
 MAX_OCR_RENDERED_DIMENSION = 2400
+MAX_OCR_RENDERED_BYTES = 8 * 1024 * 1024
 OCR_TIMEOUT_SECONDS = 20
-OCR_MIN_TEXT_CHARS = VISUAL_TEXT_THRESHOLD
+# A scanned page whose only text is a short title (the #123 proof
+# fixture's "TRILHA PDF TESTE 2026" is 21 chars) must still take the
+# OCR/text path, so the OCR acceptance bar is lower than the native
+# text threshold — but it requires real words, not OCR noise from a
+# figure-only page.
+OCR_MIN_TEXT_CHARS = 10
+OCR_MIN_WORDS = 2
 
 _STOPWORDS = {
     "a", "ao", "aos", "as", "com", "como", "da", "das", "de", "do", "dos",
@@ -260,7 +267,11 @@ def _ocr_png_bytes(png: bytes) -> str:
 
 
 def _render_page_png(
-    page: Any, fitz: Any, max_dimension: int, preferred_zoom: float = 1.5
+    page: Any,
+    fitz: Any,
+    max_dimension: int,
+    preferred_zoom: float = 1.5,
+    max_bytes: int = MAX_RENDERED_PAGE_BYTES,
 ) -> bytes:
     """Render a page to PNG bytes capped at ``max_dimension`` px."""
     rect = getattr(page, "rect", None)
@@ -279,9 +290,18 @@ def _render_page_png(
             png = pixmap.tobytes("png")
         except Exception:
             png = b""
-        if png and len(png) <= MAX_RENDERED_PAGE_BYTES:
+        if png and len(png) <= max_bytes:
             return png
     return b""
+
+
+def _ocr_text_usable(ocr_text: str) -> bool:
+    """True when OCR recovered real words worth citing (issue #123)."""
+    stripped = ocr_text.strip()
+    if len(stripped) < OCR_MIN_TEXT_CHARS:
+        return False
+    words = re.findall(r"[A-Za-zÀ-ÿ0-9]{2,}", stripped)
+    return len(words) >= OCR_MIN_WORDS
 
 
 def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf:
@@ -323,6 +343,7 @@ def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf
         visual_pages: list[VisualPage] = []
         text_pages = 0
         ocr_pages = 0
+        ocr_attempts = 0
         total_chars = 0
         truncated = page_count > MAX_PAGES
 
@@ -353,18 +374,25 @@ def ingest_pdf_bytes(payload: bytes, filename: str | None = None) -> IngestedPdf
                 # citations; the vision path stays secondary for pages
                 # OCR cannot read (figures, handwriting, binary absent).
                 ocr_text = ""
-                if ocr_pages < MAX_OCR_PAGES:
+                # Bound OCR *attempts*, not just successes: a PDF of
+                # unreadable pages must not pay the OCR timeout per page.
+                if ocr_attempts < MAX_OCR_PAGES:
+                    ocr_attempts += 1
                     ocr_png = _render_page_png(
                         page,
                         fitz,
                         MAX_OCR_RENDERED_DIMENSION,
                         preferred_zoom=3.0,
+                        max_bytes=MAX_OCR_RENDERED_BYTES,
                     )
                     if ocr_png:
+                        remaining = max(
+                            0, MAX_TOTAL_TEXT_CHARS - total_chars
+                        )
                         ocr_text = _ocr_png_bytes(ocr_png)[
-                            :MAX_TEXT_CHARS_PER_PAGE
+                            : min(MAX_TEXT_CHARS_PER_PAGE, remaining)
                         ]
-                if len(ocr_text.strip()) >= OCR_MIN_TEXT_CHARS:
+                if _ocr_text_usable(ocr_text):
                     ocr_pages += 1
                     text_pages += 1
                     total_chars += len(ocr_text)

@@ -148,6 +148,22 @@ def test_ocr_text_joins_chunk_pipeline_with_page_citation(monkeypatch):
     assert "42 dias" in ranked[0].excerpt
 
 
+def test_ocr_short_title_only_page_takes_text_path(monkeypatch):
+    # The #123 proof fixture's only text is its 21-char title; it must
+    # still be answered from OCR text with a page citation.
+    monkeypatch.setattr(
+        documents_mod, "_ocr_png_bytes", lambda png: "TRILHA PDF TESTE 2026"
+    )
+
+    ingested = ingest_pdf_bytes(_image_only_pdf_bytes(), filename="scan.pdf")
+
+    assert ingested.ocr_pages == 1
+    assert ingested.visual_pages == []
+    assert any(
+        "TRILHA PDF TESTE 2026" in chunk.text for chunk in ingested.chunks
+    )
+
+
 def test_ocr_empty_result_preserves_visual_page(monkeypatch):
     monkeypatch.setattr(documents_mod, "_ocr_png_bytes", lambda png: "")
 
