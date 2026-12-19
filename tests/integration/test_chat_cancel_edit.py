@@ -12,6 +12,7 @@ import asyncio
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 import app.api.routes.chat as chat_mod
 from app.core.security import create_access_token
@@ -35,7 +36,7 @@ async def async_client(db_session):
 
 @pytest.fixture
 async def auth_headers(test_user):
-    token = create_access_token(str(test_user.id))
+    token = create_access_token({"sub": str(test_user.id)})
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -51,6 +52,7 @@ async def _messages(db_session, conversation_id):
         select(Message)
         .where(Message.conversation_id == str(conversation_id))
         .order_by(Message.order_number)
+        .options(selectinload(Message.parts))
     )
     return list(result.scalars().all())
 
@@ -71,23 +73,24 @@ async def test_cancel_persists_partial_interrupted_and_audits(
 ):
     conv = await _make_conversation(db_session, test_user)
 
+    token_sent = asyncio.Event()
+
     async def _hanging_stream(state, client=None, **kwargs):
         yield ("parcial ", "parcial ", None)
+        token_sent.set()
         await asyncio.sleep(30)
         yield ("nunca", "parcial nunca", None)  # pragma: no cover
 
     monkeypatch.setattr(chat_mod, "llm_stream", _hanging_stream)
 
     async def _cancel_when_streaming():
-        for _ in range(200):
-            if chat_mod._generation_active(str(conv.id)):
-                resp = await async_client.post(
-                    f"/api/chat/{conv.id}/cancel", headers=auth_headers
-                )
-                assert resp.json() == {"cancelled": True}
-                return
-            await asyncio.sleep(0.05)
-        raise AssertionError("generation never registered")  # pragma: no cover
+        # Signal the registry directly: the cancel endpoint itself is
+        # covered by the unit tests, and a second HTTP request here
+        # would share the test's single DB session concurrently. Wait
+        # for the first token so the cancel lands mid-stream.
+        await asyncio.wait_for(token_sent.wait(), timeout=10)
+        await asyncio.sleep(0.05)
+        assert chat_mod._request_generation_cancel(str(conv.id))
 
     cancel_task = asyncio.create_task(_cancel_when_streaming())
     async with async_client.stream(
