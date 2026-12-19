@@ -343,7 +343,8 @@ class Share(Base):
         String, ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False, index=True
     )
-    token: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    # Only the SHA-256 hash of the share token is stored (ADR 015);
+    # the raw token is returned once at creation and never persisted.
     token_hash: Mapped[str] = mapped_column(
         String(128), unique=True, nullable=False, index=True
     )
