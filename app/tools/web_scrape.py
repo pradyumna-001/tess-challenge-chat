@@ -85,6 +85,11 @@ async def web_scrape(
             "api_key": settings.TAVILY_API_KEY,
             "urls": [str(url)],
             "include_images": False,
+            # Tavily Extract returns page text in ``raw_content`` (not
+            # ``content``); markdown keeps headings available for the
+            # citation title derivation below.
+            "extract_depth": "basic",
+            "format": "markdown",
         }
 
         try:
@@ -151,7 +156,7 @@ async def web_scrape(
         for item in raw_results:
             if not isinstance(item, dict):
                 continue
-            raw_content = str(item.get("content") or "")
+            raw_content = _extracted_text(item)
             # A dead/unreachable URL can come back as a result row with
             # empty content. That is a failed extraction, not a success:
             # skip empty rows so the no-results path below reports it as
@@ -167,7 +172,11 @@ async def web_scrape(
             result_url = str(item.get("url") or "").strip() or requested_url
             results.append(
                 WebScrapeResult(
-                    title=str(item.get("title") or "").strip() or result_url,
+                    title=(
+                        str(item.get("title") or "").strip()
+                        or _title_from_markdown(raw_content)
+                        or result_url
+                    ),
                     url=result_url,
                     content=content,
                 )
@@ -200,6 +209,44 @@ async def web_scrape(
     finally:
         if owns_client:
             await http.aclose()
+
+
+def _extracted_text(item: dict[str, Any]) -> str:
+    """Extracted page text from a Tavily Extract result row.
+
+    Tavily Extract names the field ``raw_content``; ``content`` is kept
+    as a defensive fallback for provider/test payload variants. Reading
+    only ``content`` made every live extraction look empty (issue #7
+    live proofs, 19/12/2026).
+    """
+    value = item.get("raw_content")
+    if not (isinstance(value, str) and value.strip()):
+        value = item.get("content")
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else str(value)
+
+
+def _title_from_markdown(content: str) -> str:
+    """Citation title from the first markdown heading, when present.
+
+    Tavily Extract rows carry no ``title``; the page H1/H2 is the
+    closest citation-grade title. Body text is never promoted to a
+    title: without a heading the caller falls back to the URL.
+    """
+    checked = 0
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        checked += 1
+        if checked > 12:
+            break
+        if stripped.startswith("#"):
+            title = stripped.lstrip("#").strip().strip("*_` ").strip()
+            if title:
+                return title[:160]
+    return ""
 
 
 def _failed_results_reason(failed_results: Any) -> str:
