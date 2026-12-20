@@ -58,6 +58,9 @@ async def list_mcp_tools(
     db: AsyncSession = Depends(get_db),
 ) -> list[McpToolOut]:
     snapshot = await mcp_service.get_registry_snapshot(db)
+    # Persist any registry sync performed for this listing (the
+    # snapshot sync runs in a savepoint; the route owns the commit).
+    await db.commit()
     rows = await mcp_service._registry_rows(db)
     by_name = {row.tool_name: row for row in rows}
     return [

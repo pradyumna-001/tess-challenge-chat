@@ -65,7 +65,10 @@ def _schema_hash(schema: dict[str, Any] | None) -> str:
 
 
 async def sync_registry(
-    db: AsyncSession, client: McpClient | None = None
+    db: AsyncSession,
+    client: McpClient | None = None,
+    *,
+    commit: bool = True,
 ) -> list[McpToolRegistry]:
     """Refresh the persisted registry from the server's ``tools/list``."""
     own_client = client is None
@@ -121,7 +124,10 @@ async def sync_registry(
             row.enabled = False
             row.last_error = "not listed by server"
             row.updated_at = now
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     return rows
 
 
@@ -177,11 +183,18 @@ async def get_registry_snapshot(
             )
     if stale:
         try:
-            rows = await sync_registry(db, client=client)
+            # Sync inside a SAVEPOINT: a failed sync rolls back only
+            # the nested transaction, never expiring objects the
+            # caller (chat turn) already loaded — a plain rollback
+            # here caused MissingGreenlet on next access (CI, #45).
+            # The caller owns the outer commit that persists the
+            # registry rows (chat commits during the turn; the MCP
+            # API commits after listing).
+            async with db.begin_nested():
+                await sync_registry(db, client=client, commit=False)
         except Exception as exc:  # MCP outage must not break chat
             logger.warning("mcp registry sync failed: %s", type(exc).__name__)
-            await db.rollback()
-            rows = await _registry_rows(db)
+        rows = await _registry_rows(db)
     return _snapshot(rows)
 
 
@@ -193,7 +206,6 @@ async def get_chat_mcp_tools(
         snapshot = await get_registry_snapshot(db, client=client)
     except Exception as exc:  # MCP must never break the chat turn
         logger.warning("mcp chat tools unavailable: %s", type(exc).__name__)
-        await db.rollback()
         return [], {}
     schemas = [
         {
