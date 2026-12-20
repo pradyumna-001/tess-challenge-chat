@@ -496,6 +496,47 @@ class AuditEvent(Base):
         super().__init__(**kwargs)
 
 
+class McpToolRegistry(Base):
+    """Persisted MCP tool registry row (ADR 023 Tier 4, issue #45).
+
+    One row per (server, tool) discovered via ``tools/list``. The
+    registry is the permission surface: ``enabled`` is the allowlist
+    gate and ``permission_scope`` the per-tool scope gate enforced
+    before any invocation reaches the MCP server.
+    """
+
+    __tablename__ = "mcp_tool_registry"
+    __table_args__ = (
+        UniqueConstraint("server_id", "tool_name", name="uq_mcp_server_tool"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    server_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    tool_name: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    input_schema: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    schema_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, server_default="false", nullable=False
+    )
+    permission_scope: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="authenticated"
+    )
+    cost_model: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="free"
+    )
+    last_health_check: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
+    )
+
+
 class Share(Base):
     __tablename__ = "shares"
 

@@ -89,5 +89,18 @@ class Settings(BaseSettings):
     CREDIT_RESERVE_CENTS: int = 5
     CREDIT_PRICE_CENTS_PER_1K_TOKENS: float = 0.05
 
+    # --- MCP differential (ADR 023, issue #45) ---
+    # One Streamable HTTP MCP server (the bundled example server on
+    # loopback by default), a persisted registry, and an allowlist:
+    # tools the server lists but the allowlist omits stay registered
+    # disabled and are denied (audited) on invocation.
+    MCP_SERVER_ID: str = "trilha-example"
+    MCP_SERVER_URL: str = "http://127.0.0.1:8000/mcp-example"
+    MCP_TIMEOUT_SECONDS: float = 15.0
+    MCP_ALLOWED_TOOLS: str = (
+        "mcp_time_now,mcp_calculator,mcp_filesystem_readonly,mcp_audit_lookup"
+    )
+    MCP_REGISTRY_TTL_SECONDS: int = 300
+
 
 settings = Settings()

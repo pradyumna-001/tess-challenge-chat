@@ -42,7 +42,7 @@ AUDIT_TAXONOMY: tuple[str, ...] = (
     "deploy_health_checked",
 )
 
-_TOOL_TERMINAL = {"tool_call_succeeded", "tool_call_failed"}
+_TOOL_TERMINAL = {"tool_call_succeeded", "tool_call_failed", "tool_call_denied"}
 
 
 def record_audit_event(
@@ -98,7 +98,13 @@ def _summary(event: AuditEvent) -> str:
     if name == "tool_call_started":
         return f"Ferramenta {event.tool_name or 'desconhecida'} iniciada"
     if name in _TOOL_TERMINAL:
-        verb = "concluída" if name == "tool_call_succeeded" else "falhou"
+        verb = (
+            "concluída"
+            if name == "tool_call_succeeded"
+            else "negada por permissão"
+            if name == "tool_call_denied"
+            else "falhou"
+        )
         return f"Ferramenta {event.tool_name or 'desconhecida'} {verb}"
     if name == "document_ingested":
         return "Documento ingerido" if event.status == "succeeded" else "Ingestão de documento falhou"

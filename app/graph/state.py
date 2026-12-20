@@ -27,6 +27,8 @@ class AgentState(TypedDict, total=False):
     tool_calls: list[dict[str, Any]]
     # Tool results to feed back to the LLM.
     tool_results: list[dict[str, Any]]
+    # MCP registry snapshot for this turn's permission gates (#45).
+    mcp_registry: dict[str, Any]
 
     # --- Produced response ----------------------------------------------
     response: Optional[str]
