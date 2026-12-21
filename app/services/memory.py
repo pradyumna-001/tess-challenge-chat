@@ -139,7 +139,7 @@ _EXTRACTION_SYSTEM_PROMPT = (
     "supersedes_fact com o texto exato do fato antigo.\n"
     "- confidence honesta entre 0 e 1: afirmações diretas valem "
     "0.9+; inferências fracas, menos de 0.6.\n"
-    "- Sem fato duradouro na mensagem, responda {\"memories\": []}."
+    '- Sem fato duradouro na mensagem, responda {"memories": []}.'
 )
 
 
