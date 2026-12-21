@@ -13,6 +13,7 @@ from app.db.models import Memory
 from app.services.memory import (
     build_memory_block,
     is_instruction_like,
+    is_meta_question_fact,
     lexical_cosine,
     normalize_fact,
     parse_extraction,
@@ -99,6 +100,15 @@ def test_instruction_guard_blocks_override_and_reveal_facts():
     # Style preferences are legitimate memories, not instructions.
     assert not is_instruction_like("Usuário prefere respostas curtas")
     assert not is_instruction_like("Usuário mora em Saquarema")
+
+
+def test_meta_question_guard_blocks_asking_facts():
+    # Live proof 21/12/2026: a question turn produced this meta-fact.
+    assert is_meta_question_fact("Usuário perguntou sobre localização atual")
+    assert is_meta_question_fact("Usuário pediu um resumo do documento")
+    assert is_meta_question_fact("User asked about the weather")
+    assert not is_meta_question_fact("Usuário mora em Saquarema")
+    assert not is_meta_question_fact("Usuário prefere respostas curtas")
 
 
 def test_normalize_fact_for_dedupe():
