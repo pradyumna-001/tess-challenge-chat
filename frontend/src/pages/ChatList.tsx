@@ -99,6 +99,13 @@ export default function ChatList() {
           <h1 className="header__title">Trilha — Suas conversas</h1>
         </div>
         <div className="header__actions">
+          <button
+            onClick={() => navigate("/memories")}
+            className="btn btn--ghost"
+            aria-label="Ver memórias entre conversas"
+          >
+            Memórias
+          </button>
           <LogoutButton />
         </div>
       </header>

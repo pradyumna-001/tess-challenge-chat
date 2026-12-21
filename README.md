@@ -25,7 +25,8 @@ A Trilha nasceu de uma convicção simples: **IA em produção precisa provar o 
 - **Título automático de conversa** — a primeira troca gera um título curto para a conversa (com título provisório imediato e evento de auditoria `conversation_titled`); provado ao vivo no link público.
 - **Estados cuidados** — tela de boas-vindas, conversa não encontrada com caminho de volta, erros legíveis sem códigos crus.
 - **Deploy** — container Docker único no Railway (FastAPI serve API + frontend React), health check profundo em `/api/health` (banco, Redis, LLM, ferramentas).
-- **Arquitetura documentada** — 46 ADRs em `docs/adr/`.
+- **Memória entre conversas (MAGMA-lite)** — fatos que o usuário afirma sobre si são extraídos fora do caminho da resposta, com proveniência e custo no ledger, e injetados em conversas novas como bloco delimitado de dados (nunca instruções) dentro de um orçamento de tokens. Correções substituem fatos antigos com trilha de auditoria (`memory_superseded`); a página "Memórias" lista, apaga um fato ou apaga todos. Desenho inspirado no MAGMA (Jiang et al., ACL 2026, arXiv:2601.03236) sem vendorizar o código de pesquisa: grafo causal cortado, ranking semântico denso substituído por cosseno lexical + entidade/recência (ADR 046).
+- **Arquitetura documentada** — 47 ADRs em `docs/adr/`.
 
 ## Roadmap
 
@@ -35,7 +36,6 @@ A Trilha nasceu de uma convicção simples: **IA em produção precisa provar o 
 - **Compactação automática de histórico** — tabela `compaction_snapshots` pronta; gatilho e prova pendentes.
 - **MCP e conectores** — suporte a MCP e conectores externos (Drive, Gmail).
 - **Cadastro próprio** — hoje a demo usa conta semeada; auto-cadastro é a próxima feature de conta.
-- **Memória entre conversas** — desenho MAGMA-lite registrado na issue #69.
 
 ## Arquitetura
 
@@ -58,7 +58,7 @@ graph TD
     end
 
     subgraph Data ["Data Layer"]
-        DB[(PostgreSQL<br/>14 tables)]
+        DB[(PostgreSQL<br/>16 tables)]
         REDIS[(Redis<br/>Celery + SSE)]
     end
 
@@ -77,8 +77,8 @@ graph TD
     style DB fill:#e8f5e9,stroke:#333
 ```
 
-**Modelo de dados (14 tabelas):**
-`users`, `conversations`, `messages`, `message_parts`, `documents`, `document_chunks`, `tool_definitions`, `tool_calls`, `shares`, `credit_accounts`, `credit_ledger_entries`, `audit_events`, `compaction_snapshots`, `settings`
+**Modelo de dados (16 tabelas):**
+`users`, `conversations`, `messages`, `message_parts`, `documents`, `document_chunks`, `tool_definitions`, `tool_calls`, `shares`, `credit_accounts`, `credit_ledger_entries`, `audit_events`, `compaction_snapshots`, `settings`, `mcp_tool_registry`, `memories`
 
 **Princípio:** núcleo relacional transacional + eventos append-only + derivados reconstruíveis. Derivados podem ser apagados e regenerados; a fonte da verdade nunca depende de derivados.
 
@@ -101,6 +101,7 @@ Todas as decisões de arquitetura estão registradas em `docs/adr/` (formato: St
 | 020 | Streaming: SSE | Limites de conexão do navegador |
 | 027 | Schema: Alembic-first, 14 tabelas | Mais trabalho inicial |
 | 030 | Health check: profundo (DB+Redis+LLM+ferramentas) | Mais lento que só-banco |
+| 046 | Memória entre conversas MAGMA-lite: extração auditada, supersede, injeção orçada | Ranking lexical em vez de embeddings densos; grafo causal cortado |
 
 Veja `docs/adr/` para todas as decisões.
 

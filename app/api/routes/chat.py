@@ -59,6 +59,7 @@ from app.graph.nodes import (
 from app.graph.state import AgentState
 from app.services import compaction, credits
 from app.services import mcp as mcp_service
+from app.services import memory as memory_service
 from app.services.documents import (
     MAX_VISUAL_PAGES,
     IngestedPdf,
@@ -1242,6 +1243,8 @@ async def _stream_turn_response(
         completion_done = False
         reserve_ok = False
         user_cancelled = False
+        memory_ids_injected: list[str] = []
+        memory_tokens_estimated = 0
 
         async def _finalize_turn(
             session: AsyncSession, *, check_existing: bool = False
@@ -1303,6 +1306,18 @@ async def _stream_turn_response(
                         user_id=user_id,
                         user_message=message_content,
                         assistant_message=full_response,
+                        correlation_id=correlation_id or turn_key,
+                    )
+
+                # Cross-conversation memory (issue #69): extract
+                # durable facts the user stated about themselves off
+                # the reply path, like titling. The extraction reads
+                # only the persisted user text (never tool, web, PDF
+                # or image content) and is idempotent per message.
+                if persisted_now and not user_cancelled and not error:
+                    memory_service.schedule_memory_extraction(
+                        conversation_id=conv_id,
+                        user_id=user_id,
                         correlation_id=correlation_id or turn_key,
                     )
             turn_latency_ms = int((time.perf_counter() - start) * 1000)
@@ -1446,6 +1461,14 @@ async def _stream_turn_response(
                     "turn_key": turn_key,
                     "message_id": assistant_message_id,
                     "response_chars": len(full_response),
+                    **(
+                        {
+                            "memory_ids_injected": memory_ids_injected,
+                            "memory_tokens_estimated": memory_tokens_estimated,
+                        }
+                        if memory_ids_injected
+                        else {}
+                    ),
                     **({"cancelled": True} if user_cancelled else {}),
                     **(
                         {"vision_fallback_used": True, "primary_model": turn_model}
@@ -1549,6 +1572,34 @@ async def _stream_turn_response(
             state["messages"] = compacted.messages + (
                 [document_context] if document_context is not None else []
             )
+
+            # Cross-conversation memory (issue #69): inject the
+            # budgeted, delimited block of active user facts ahead
+            # of the history. Memory is untrusted data, never
+            # instructions (the block says so, and extraction
+            # rejects instruction-like facts). Retrieval failure
+            # degrades to no memory; it never breaks the turn. A
+            # separate session keeps a retrieval error from
+            # poisoning the turn transaction.
+            try:
+                async with session_scope() as memory_db:
+                    memory_block = await memory_service.load_memory_block(
+                        memory_db,
+                        user_id=user_id,
+                        query=message_content,
+                    )
+                if memory_block.block:
+                    state["messages"] = [
+                        {"role": "system", "content": memory_block.block}
+                    ] + state["messages"]
+                    memory_ids_injected = memory_block.memory_ids
+                    memory_tokens_estimated = memory_block.estimated_tokens
+            except Exception:  # noqa: BLE001 - memory must not break chat
+                logger.warning(
+                    "memory_retrieval_failed conversation=%s",
+                    conv_id,
+                    exc_info=True,
+                )
 
             try:
                 # First LLM pass: stream tokens (with SSE heartbeats so

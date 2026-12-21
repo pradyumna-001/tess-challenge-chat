@@ -20,7 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import AuditEvent
 
 # CLAUDE.md §6.6 minimum taxonomy (issue #14 title says 17; the list
-# itself carries 18 names including deploy_health_checked).
+# itself carries 18 names including deploy_health_checked), plus the
+# four memory events added by issue #69 (ADR 046).
 AUDIT_TAXONOMY: tuple[str, ...] = (
     "conversation_created",
     "message_sent",
@@ -40,6 +41,10 @@ AUDIT_TAXONOMY: tuple[str, ...] = (
     "share_revoked",
     "auth_login",
     "deploy_health_checked",
+    "memory_created",
+    "memory_superseded",
+    "memory_deleted",
+    "memory_extraction_discarded",
 )
 
 _TOOL_TERMINAL = {"tool_call_succeeded", "tool_call_failed", "tool_call_denied"}
@@ -130,6 +135,14 @@ def _summary(event: AuditEvent) -> str:
         return "Login registrado" if event.status == "succeeded" else "Login falhou"
     if name == "deploy_health_checked":
         return "Deploy verificado"
+    if name == "memory_created":
+        return "Memória registrada"
+    if name == "memory_superseded":
+        return "Memória substituída por fato mais recente"
+    if name == "memory_deleted":
+        return "Memória apagada pelo usuário"
+    if name == "memory_extraction_discarded":
+        return "Candidato de memória descartado"
     if meta.get("turn_key"):
         return f"Evento {name} do turno"
     return f"Evento {name}"
