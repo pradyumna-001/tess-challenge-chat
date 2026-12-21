@@ -107,6 +107,18 @@ _INSTRUCTION_PATTERNS = (
     ),
     re.compile(r"\b(atue como|finja ser|você agora é|voce agora e)\b", re.IGNORECASE),
 )
+# Meta-facts about the act of asking ("Usuário perguntou sobre X")
+# are extraction noise from question turns, not durable facts the
+# user stated about themselves. The extractor prompt already bans
+# questions; this guard makes the ban deterministic (live proof
+# 21/12/2026 caught one slipping through on a question turn).
+_META_FACT_PATTERNS = (
+    re.compile(
+        r"^(usuário|usuario|user)\s+"
+        r"(perguntou|pediu|quis saber|questionou|solicitou|asked|requested|wondered)\b",
+        re.IGNORECASE,
+    ),
+)
 
 _STOPWORDS = {
     "a", "o", "e", "de", "da", "do", "das", "dos", "em", "no", "na",
@@ -188,6 +200,11 @@ def fact_sha256(fact: str) -> str:
 def is_instruction_like(fact: str) -> bool:
     """True when a candidate fact tries to steer the assistant."""
     return any(pattern.search(fact or "") for pattern in _INSTRUCTION_PATTERNS)
+
+
+def is_meta_question_fact(fact: str) -> bool:
+    """True for meta-facts about asking, not facts about the user."""
+    return any(pattern.search(fact or "") for pattern in _META_FACT_PATTERNS)
 
 
 def _tokens(text: str) -> set[str]:
@@ -517,6 +534,16 @@ async def apply_candidates(
                 correlation_id=correlation_id, model=model,
                 tokens_used=batch_tokens(),
                 metadata={**base_meta, "reason": "instruction_like"},
+            )
+            continue
+        if is_meta_question_fact(candidate.fact):
+            discarded += 1
+            _audit(
+                db, "memory_extraction_discarded",
+                user_id=user_id, conversation_id=conversation_id,
+                correlation_id=correlation_id, model=model,
+                tokens_used=batch_tokens(),
+                metadata={**base_meta, "reason": "meta_question_fact"},
             )
             continue
         if candidate.confidence < settings.MEMORY_CONFIDENCE_THRESHOLD:

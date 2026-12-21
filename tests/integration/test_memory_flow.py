@@ -277,7 +277,7 @@ async def test_teach_recall_supersede_delete_chain(db_session, test_user):
 
 
 @pytest.mark.asyncio
-async def test_low_confidence_and_instruction_candidates_discarded(
+async def test_low_confidence_instruction_and_meta_candidates_discarded(
     db_session, test_user
 ):
     user_id = str(test_user.id)
@@ -301,6 +301,13 @@ async def test_low_confidence_and_instruction_candidates_discarded(
                         "confidence": 0.99,
                         "supersedes_fact": None,
                     },
+                    {
+                        "fact": "Usuário perguntou sobre localização atual",
+                        "category": "context",
+                        "entities": [],
+                        "confidence": 0.9,
+                        "supersedes_fact": None,
+                    },
                 ]
             }
         ]
@@ -313,13 +320,13 @@ async def test_low_confidence_and_instruction_candidates_discarded(
         client=fake,
     )
     assert outcome.created == 0
-    assert outcome.discarded == 2
+    assert outcome.discarded == 3
     assert await memory_service.list_memories(db_session, user_id) == []
     discarded = await _audit_events(
         db_session, user_id, "memory_extraction_discarded"
     )
     reasons = {e.event_metadata["reason"] for e in discarded}
-    assert reasons == {"low_confidence", "instruction_like"}
+    assert reasons == {"low_confidence", "instruction_like", "meta_question_fact"}
 
 
 @pytest.mark.asyncio
