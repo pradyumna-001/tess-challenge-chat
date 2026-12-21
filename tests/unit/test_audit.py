@@ -33,6 +33,10 @@ def test_taxonomy_matches_claude_minimum_list():
         "share_revoked",
         "auth_login",
         "deploy_health_checked",
+        "memory_created",
+        "memory_superseded",
+        "memory_deleted",
+        "memory_extraction_discarded",
     )
 
 

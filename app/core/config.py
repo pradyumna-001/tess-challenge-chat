@@ -102,5 +102,15 @@ class Settings(BaseSettings):
     )
     MCP_REGISTRY_TTL_SECONDS: int = 300
 
+    # --- Cross-conversation memory (MAGMA-lite, ADR 046, issue #69) ---
+    # Extraction runs off the reply path on a cheap model; retrieval
+    # injects a delimited, budgeted block of active facts. The
+    # confidence threshold discards (audited) weak candidates.
+    MEMORY_MODEL: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    MEMORY_BUDGET_TOKENS: int = 300
+    MEMORY_CONFIDENCE_THRESHOLD: float = 0.6
+    MEMORY_MAX_ACTIVE: int = 200
+    MEMORY_EXTRACTION_TIMEOUT_SECONDS: float = 30.0
+
 
 settings = Settings()

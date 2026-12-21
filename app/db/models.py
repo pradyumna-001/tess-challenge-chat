@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 models — derived from Alembic migrations (14 tables).
+"""SQLAlchemy 2.0 models — derived from Alembic migrations (16 tables).
 
 Source of truth for schema is the Alembic version files; these models mirror them
 for ORM access. Derivatives (models) can be regenerated; migrations are the
@@ -15,6 +15,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -603,6 +604,65 @@ class Setting(Base):
     value: Mapped[dict] = mapped_column(JSONB, nullable=False)
     description: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     is_sensitive: Mapped[bool] = mapped_column(Boolean, server_default="false", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
+    )
+
+
+class Memory(Base):
+    """Cross-conversation memory node (MAGMA-lite, issue #69, ADR 046).
+
+    One row per durable fact the user stated about themselves.
+    ``supersedes`` edges are ``superseded_by_id`` on the older row:
+    a contradicting new fact marks the old one ``superseded`` (never
+    a silent overwrite) and points it at its replacement. Deletion
+    is a status (``deleted``) so the audit chain keeps provenance
+    while retrieval excludes the row immediately. ``embedding`` is
+    reserved for dense vectors; ranking today is lexical-cosine +
+    entity/recency heuristics (declared lite cut, ADR 046).
+    """
+
+    __tablename__ = "memories"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active','superseded','deleted')",
+            name="chk_memories_status",
+        ),
+        CheckConstraint(
+            "category IN ('identity','preference','context','project')",
+            name="chk_memories_category",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    fact: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="context"
+    )
+    entities: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+    source_conversation_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True, index=True
+    )
+    source_message_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("messages.id", ondelete="SET NULL"),
+        nullable=True, index=True
+    )
+    confidence: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    embedding: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="active", index=True
+    )
+    superseded_by_id: Mapped[Optional[str]] = mapped_column(
+        String, ForeignKey("memories.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
     )

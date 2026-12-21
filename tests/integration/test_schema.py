@@ -4,7 +4,7 @@ Queries each table via SQLAlchemy ORM to confirm all migrations were applied.
 Replaces the subprocess-based alembic test with a DB-query approach that works
 with testcontainers PostgreSQL.
 
-Sources: ADR 027 (database schema), ADR 032 (integration tests); mcp_tool_registry added by issue #45.
+Sources: ADR 027 (database schema), ADR 032 (integration tests); mcp_tool_registry added by issue #45; memories by issue #69.
 """
 
 import pytest
@@ -20,6 +20,7 @@ from app.db.models import (
     DocumentChunk,
     Message,
     McpToolRegistry,
+    Memory,
     MessagePart,
     Setting,
     Share,
@@ -44,17 +45,18 @@ EXPECTED_TABLES = {
     "compaction_snapshots": CompactionSnapshot,
     "settings": Setting,
     "mcp_tool_registry": McpToolRegistry,
+    "memories": Memory,
 }
 
-# Tables that should exist (15 app tables + alembic_version)
-EXPECTED_TABLE_COUNT = 16
+# Tables that should exist (16 app tables + alembic_version)
+EXPECTED_TABLE_COUNT = 17
 
 
 @pytest.mark.asyncio
 async def test_all_14_tables_exist(db_session):
-    """All app tables (ADR 027 + mcp_tool_registry #45) are queryable."""
-    assert len(EXPECTED_TABLES) == 15, (
-        f"Expected 15 tables, got {len(EXPECTED_TABLES)}: {sorted(EXPECTED_TABLES)}"
+    """All app tables (ADR 027 + #45 registry + #69 memories) exist."""
+    assert len(EXPECTED_TABLES) == 16, (
+        f"Expected 16 tables, got {len(EXPECTED_TABLES)}: {sorted(EXPECTED_TABLES)}"
     )
 
     for table_name in EXPECTED_TABLES:
@@ -71,7 +73,7 @@ async def test_all_14_tables_exist(db_session):
 
 @pytest.mark.asyncio
 async def test_table_count_matches_schema(db_session):
-    """Exactly 16 tables exist (15 app tables + alembic_version)."""
+    """Exactly 17 tables exist (16 app tables + alembic_version)."""
     result = await db_session.execute(
         text(
             "SELECT count(*) FROM information_schema.tables "
@@ -80,7 +82,7 @@ async def test_table_count_matches_schema(db_session):
     )
     count = result.scalar()
     assert count == EXPECTED_TABLE_COUNT, (
-        f"Expected {EXPECTED_TABLE_COUNT} tables (15 app + alembic_version), found {count}"
+        f"Expected {EXPECTED_TABLE_COUNT} tables (16 app + alembic_version), found {count}"
     )
 
 

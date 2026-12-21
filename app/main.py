@@ -23,6 +23,7 @@ from app.api.routes.credits import router as credits_router
 from app.api.routes.health import router as health_router
 from app.api.routes.mcp import router as mcp_router
 from app.api.routes.mcp_example import router as mcp_example_router
+from app.api.routes.memories import router as memories_router
 from app.api.routes.shares import router as shares_router
 from app.api.routes.uploads import router as uploads_router
 from app.db.models import AuditEvent
@@ -53,6 +54,7 @@ app.include_router(mcp_router, prefix="/api")
 app.include_router(mcp_example_router)
 app.include_router(shares_router, prefix="/api")
 app.include_router(uploads_router, prefix="/api")
+app.include_router(memories_router, prefix="/api")
 
 # Serve frontend static assets (JS/CSS from Vite build).
 _STATIC_DIR = os.path.join(
