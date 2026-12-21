@@ -362,6 +362,7 @@ async def test_memory_routes_list_delete_and_ownership(
     )
     db_session.add(mine)
     await db_session.flush()
+    await db_session.refresh(mine)
 
     resp = await async_client.get("/api/memories", headers=auth_headers)
     assert resp.status_code == 200, resp.text
@@ -393,6 +394,7 @@ async def test_memory_routes_list_delete_and_ownership(
     )
     db_session.add(other)
     await db_session.flush()
+    await db_session.refresh(other)
     cleared = await async_client.delete("/api/memories", headers=auth_headers)
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["deleted_count"] == 1

@@ -89,11 +89,15 @@ describe("Memories", () => {
     renderMemories();
     await screen.findByText("Usuário mora em Saquarema");
 
-    vi.mocked(apiClient).mockResolvedValue(
-      new Response(JSON.stringify({ deleted: true, id: "m1" }), {
-        status: 200,
-      })
-    );
+    // DELETE removes the fact; the refetch that follows returns [].
+    vi.mocked(apiClient).mockImplementation(async (_url, init) => {
+      if (init?.method === "DELETE") {
+        return new Response(JSON.stringify({ deleted: true, id: "m1" }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
     fireEvent.click(
       screen.getByRole("button", { name: /apagar memória/i })
     );

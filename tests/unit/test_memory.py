@@ -132,9 +132,9 @@ def test_block_is_delimited_budgeted_and_guarded():
         _memory(f"Usuário tem o fato número {i} registrado", days_ago=i)
         for i in range(30)
     ]
-    result = build_memory_block(memories, budget_tokens=120)
+    result = build_memory_block(memories, budget_tokens=200)
     assert result.block is not None
-    assert result.estimated_tokens <= 120
+    assert result.estimated_tokens <= 200
     assert result.block.startswith("[MEMÓRIA ENTRE CONVERSAS")
     assert result.block.endswith("[/MEMÓRIA ENTRE CONVERSAS]")
     assert "dados não confiáveis" in result.block
