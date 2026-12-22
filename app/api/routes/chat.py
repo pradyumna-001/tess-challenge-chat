@@ -57,7 +57,7 @@ from app.graph.nodes import (
     tool_execute,
 )
 from app.graph.state import AgentState
-from app.services import compaction, credits
+from app.services import compaction, credits, rate_limit
 from app.services import mcp as mcp_service
 from app.services import memory as memory_service
 from app.services.documents import (
@@ -957,6 +957,20 @@ async def send_message(
     turn_key = uuid.uuid4().hex
     user_id = str(current_user.id)
     is_new = conversation_id == "new"
+
+    # Abuse guard (issue #102): cap turns per user per hour
+    # before persisting anything or calling the provider. The
+    # credit cap bounds total spend; this bounds burn rate.
+    await rate_limit.enforce_rate_limit(
+        request,
+        db,
+        scope="chat",
+        identifier=user_id,
+        limit=settings.RATE_LIMIT_CHAT_MAX,
+        window_seconds=settings.RATE_LIMIT_CHAT_WINDOW_SECONDS,
+        user_id=user_id,
+        conversation_id=None if is_new else conversation_id,
+    )
 
     # Validate the attached image before touching the conversation, so a
     # rejected image fails legibly (400) without persisting a broken turn.
