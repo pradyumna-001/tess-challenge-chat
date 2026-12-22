@@ -277,3 +277,44 @@ def override_current_user(test_user):
         yield test_user
     finally:
         app.dependency_overrides.pop(get_current_manager, None)
+
+
+# ---------------------------------------------------------------------------
+# Rate-limit isolation (issue #102)
+# ---------------------------------------------------------------------------
+
+class _FakeRateLimitRedis:
+    """In-memory stand-in for the rate limiter's Redis client."""
+
+    def __init__(self):
+        self.counts = {}
+        self.ttls = {}
+
+    async def incr(self, key):
+        self.counts[key] = self.counts.get(key, 0) + 1
+        return self.counts[key]
+
+    async def expire(self, key, seconds):
+        self.ttls[key] = seconds
+        return True
+
+    async def ttl(self, key):
+        return self.ttls.get(key, -1)
+
+
+@pytest.fixture(autouse=True)
+def rate_limit_redis(monkeypatch):
+    """Fresh in-memory rate-limit counters for every test.
+
+    Without this, login/signup/chat limits would count against the
+    shared TestClient IP / mock user ids in a real Redis (CI runs
+    one) and leak between tests. Tests that exercise the limiter
+    lower the settings limits and observe the 429 within one test.
+    """
+    from app.services import rate_limit as rate_limit_service
+
+    fake = _FakeRateLimitRedis()
+    monkeypatch.setattr(
+        rate_limit_service, "_get_redis_client", lambda: fake
+    )
+    return fake
