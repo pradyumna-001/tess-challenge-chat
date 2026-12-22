@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.core.security import create_access_token, hash_password, verify_password
 from app.db.models import AuditEvent, User
 from app.db.session import get_db
+from app.services.rate_limit import client_ip, enforce_rate_limit
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -65,6 +66,17 @@ async def login(
     email = (credentials.email or "").strip().lower()
     password = credentials.password or ""
     correlation_id = getattr(request.state, "correlation_id", None)
+
+    # Abuse guard (issue #102): count every attempt per IP before
+    # touching bcrypt/DB, so credential stuffing gets a 429.
+    await enforce_rate_limit(
+        request,
+        db,
+        scope="login",
+        identifier=client_ip(request),
+        limit=settings.RATE_LIMIT_LOGIN_MAX,
+        window_seconds=settings.RATE_LIMIT_LOGIN_WINDOW_SECONDS,
+    )
 
     # Look up user.
     result = (
@@ -139,6 +151,17 @@ async def register(
     email = (credentials.email or "").strip().lower()
     password = credentials.password or ""
     correlation_id = getattr(request.state, "correlation_id", None)
+
+    # Abuse guard (issue #102): cap account creation per IP so
+    # signup cannot mint unlimited credit-capped accounts.
+    await enforce_rate_limit(
+        request,
+        db,
+        scope="signup",
+        identifier=client_ip(request),
+        limit=settings.RATE_LIMIT_SIGNUP_MAX,
+        window_seconds=settings.RATE_LIMIT_SIGNUP_WINDOW_SECONDS,
+    )
 
     if not _is_valid_email(email):
         raise HTTPException(

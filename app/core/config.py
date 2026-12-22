@@ -85,9 +85,25 @@ class Settings(BaseSettings):
     # --- Credits (ADR 008/013) ---
     # Spendable remainder is cap_cents + balance_cents (balance starts at
     # 0 and decreases as credits are spent; see app/services/credits.py).
-    CREDIT_DEFAULT_CAP_CENTS: int = 10000
+    # New self-registered accounts start at US$ 2.00 (issue #102);
+    # the seeded demo account gets its own cap from
+    # SEED_DEMO_CAP_CENTS (default 500) at seed time.
+    CREDIT_DEFAULT_CAP_CENTS: int = 200
     CREDIT_RESERVE_CENTS: int = 5
     CREDIT_PRICE_CENTS_PER_1K_TOKENS: float = 0.05
+
+    # --- Rate limiting (issue #102) ---
+    # Redis fixed windows protecting the public demo: login and
+    # signup per IP, chat turns per user. A max/window of 0
+    # disables that check. On Redis failure the limiter fails
+    # open (demo stays up) and the credit cap still bounds spend;
+    # see app/services/rate_limit.py.
+    RATE_LIMIT_LOGIN_MAX: int = 10
+    RATE_LIMIT_LOGIN_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_SIGNUP_MAX: int = 5
+    RATE_LIMIT_SIGNUP_WINDOW_SECONDS: int = 3600
+    RATE_LIMIT_CHAT_MAX: int = 20
+    RATE_LIMIT_CHAT_WINDOW_SECONDS: int = 3600
 
     # --- MCP differential (ADR 023, issue #45) ---
     # One Streamable HTTP MCP server (the bundled example server on

@@ -752,7 +752,7 @@ async def _record_title_credit(
         account = CreditAccount(
             user_id=user_id,
             balance_cents=0,
-            cap_cents=10000,  # 100.00 USD default cap
+            cap_cents=settings.CREDIT_DEFAULT_CAP_CENTS,
         )
         db.add(account)
         await db.flush()
