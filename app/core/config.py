@@ -128,5 +128,13 @@ class Settings(BaseSettings):
     MEMORY_MAX_ACTIVE: int = 200
     MEMORY_EXTRACTION_TIMEOUT_SECONDS: float = 30.0
 
+    # --- External connectors (issue #46) ---
+    # Google Drive read-only OAuth. Empty = connector disabled
+    # (status reports configured=false, authorize returns 503).
+    # Secrets via env only; tokens encrypted at rest.
+    GOOGLE_OAUTH_CLIENT_ID: str = ""
+    GOOGLE_OAUTH_CLIENT_SECRET: str = ""
+    GOOGLE_OAUTH_REDIRECT_URI: str = ""
+
 
 settings = Settings()
