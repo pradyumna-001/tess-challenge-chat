@@ -2,6 +2,16 @@
 
 **Demo ao vivo:** https://tess-challenge-chat-production.up.railway.app
 
+## Conta demo
+
+A demo pública roda com uma conta semeada de teto baixo, para qualquer pessoa testar sem transformar as chaves do provedor em vetor de abuso:
+
+- **E-mail:** definido pelo dono da demo na variável `SEED_ADMIN_EMAIL` do deploy.
+- **Senha:** definida pelo dono da demo (variável `SEED_ADMIN_PASSWORD` do deploy) — _placeholder: a senha pública da demo é publicada aqui pelo dono quando a rotação for concluída; ela não fica commitada no repositório antes disso._ Quem preferir pode criar a própria conta pela tela de cadastro.
+- **Teto de créditos da demo:** US$ 5,00 (`SEED_DEMO_CAP_CENTS=500`), aplicado a cada deploy; contas novas de cadastro próprio começam com US$ 2,00 (`CREDIT_DEFAULT_CAP_CENTS=200`). Ao atingir o teto, novos turnos são recusados com mensagem legível e o evento `credit_cap_reached` entra na auditoria.
+- **Rate limit (Redis):** login 10/min por IP, cadastro 5/hora por IP e chat 20 turnos/hora por usuário (todos configuráveis por ambiente); acima do limite a resposta é HTTP 429 com `Retry-After` e evento `rate_limit_exceeded` na auditoria. Se o Redis estiver fora, o limitador falha aberto (a demo continua no ar) e o teto de créditos segue valendo.
+- **Rotação:** trocar `SEED_ADMIN_PASSWORD` e redeployar rotaciona a senha da conta demo — a senha antiga deixa de funcionar no deploy seguinte.
+
 Chat com agentes, ferramentas externas e auditoria completa — cada turno registrado com eventos, tokens e custo, visível para o próprio usuário.
 
 A Trilha nasceu de uma convicção simples: **IA em produção precisa provar o que fez.** Por isso cada conversa persiste em PostgreSQL, cada ferramenta opera sob um contrato estrito (input validado, timeout, erro tipado, citação obrigatória) e cada turno gera uma trilha de auditoria reconstruível — sem abrir o banco.
@@ -35,7 +45,6 @@ A Trilha nasceu de uma convicção simples: **IA em produção precisa provar o 
 - **Compartilhamento de conversas** — link somente-leitura (schema `shares` pronto).
 - **Compactação automática de histórico** — tabela `compaction_snapshots` pronta; gatilho e prova pendentes.
 - **MCP e conectores** — suporte a MCP e conectores externos (Drive, Gmail).
-- **Cadastro próprio** — hoje a demo usa conta semeada; auto-cadastro é a próxima feature de conta.
 
 ## Arquitetura
 

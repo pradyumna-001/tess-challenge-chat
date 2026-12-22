@@ -21,7 +21,8 @@ from app.db.models import AuditEvent
 
 # CLAUDE.md §6.6 minimum taxonomy (issue #14 title says 17; the list
 # itself carries 18 names including deploy_health_checked), plus the
-# four memory events added by issue #69 (ADR 046).
+# four memory events added by issue #69 (ADR 046) and the
+# rate-limit event added by issue #102.
 AUDIT_TAXONOMY: tuple[str, ...] = (
     "conversation_created",
     "message_sent",
@@ -45,6 +46,7 @@ AUDIT_TAXONOMY: tuple[str, ...] = (
     "memory_superseded",
     "memory_deleted",
     "memory_extraction_discarded",
+    "rate_limit_exceeded",
 )
 
 _TOOL_TERMINAL = {"tool_call_succeeded", "tool_call_failed", "tool_call_denied"}
@@ -135,6 +137,8 @@ def _summary(event: AuditEvent) -> str:
         return "Login registrado" if event.status == "succeeded" else "Login falhou"
     if name == "deploy_health_checked":
         return "Deploy verificado"
+    if name == "rate_limit_exceeded":
+        return "Limite de requisições atingido"
     if name == "memory_created":
         return "Memória registrada"
     if name == "memory_superseded":
