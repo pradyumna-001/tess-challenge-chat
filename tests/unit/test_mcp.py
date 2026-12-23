@@ -273,3 +273,19 @@ async def test_mcp_client_sends_identifiable_user_agent():
     client = _client(handler)
     await client.initialize()
     assert seen["ua"].startswith("Trilha-MCP-Client/")
+
+
+def test_deepwiki_registered_with_readonly_allowlist(monkeypatch):
+    monkeypatch.setattr(mcp_service.settings, "MCP_EXTERNAL_ENABLED", True)
+    specs = {spec.server_id: spec for spec in mcp_service.servers()}
+    deepwiki = specs["deepwiki"]
+    assert deepwiki.external is True
+    assert deepwiki.allowed_tools == frozenset(
+        {"ask_wiki_question", "read_wiki_contents", "read_wiki_structure"}
+    )
+    assert (
+        deepwiki.exposed_name("ask_wiki_question")
+        == "mcp_deepwiki_ask_wiki_question"
+    )
+    # Ask latency measured ~8.8s in spike #139; timeout must cover it.
+    assert deepwiki.timeout_seconds >= 30.0

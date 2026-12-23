@@ -111,6 +111,29 @@ def servers() -> list[McpServerSpec]:
                 exposed_prefix="mcp_context7_",
             )
         )
+        # DeepWiki (Cognition), measured keyless in spike #139:
+        # ask_wiki_question answered in ~8.8s with a source link.
+        # All three tools are read-only over public repos; the
+        # longer timeout accommodates the ask latency, and the
+        # chat heartbeat keeps the wait legible.
+        specs.append(
+            McpServerSpec(
+                server_id="deepwiki",
+                url=settings.MCP_DEEPWIKI_URL,
+                allowed_tools=frozenset(
+                    {
+                        "ask_wiki_question",
+                        "read_wiki_contents",
+                        "read_wiki_structure",
+                    }
+                ),
+                external=True,
+                timeout_seconds=max(
+                    settings.MCP_EXTERNAL_TIMEOUT_SECONDS, 30.0
+                ),
+                exposed_prefix="mcp_deepwiki_",
+            )
+        )
     return specs
 
 
