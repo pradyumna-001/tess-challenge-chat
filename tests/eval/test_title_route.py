@@ -91,12 +91,13 @@ async def _fail_generate_title(user_message, assistant_message, client=None):
 
 
 async def _title_of(db_session, user_id):
-    # The title job commits from its own session; expire the
-    # identity map so polling reads the committed title, not the
-    # provisional one this session loaded earlier.
-    db_session.expire_all()
+    # The title job commits from its own session; populate_existing
+    # refreshes the identity-mapped row so polling reads the
+    # committed title, not the provisional one loaded earlier.
     result = await db_session.execute(
-        select(Conversation).where(Conversation.user_id == str(user_id))
+        select(Conversation)
+        .where(Conversation.user_id == str(user_id))
+        .execution_options(populate_existing=True)
     )
     return result.scalars().first()
 
