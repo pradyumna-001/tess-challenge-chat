@@ -132,6 +132,10 @@ def make_client_for(server_id: str) -> McpClient:
     spec = _spec_for(server_id)
     if spec is None:
         raise McpError(f"MCP server '{server_id}' is not registered")
+    if not spec.external:
+        # Bundled server goes through make_client() so the existing
+        # test seam (in-process ASGI transport) keeps working.
+        return make_client()
     return McpClient(spec.url, timeout_seconds=spec.timeout_seconds)
 
 
