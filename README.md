@@ -167,3 +167,5 @@ cd frontend && npm install && npm run dev  # porta 5173
 - `REDIS_URL` — Redis (local) / gerenciado (deploy)
 - `TAVILY_API_KEY` — busca/scraping (não commitar)
 - `RAILWAY_TOKEN` — token de deploy (não commitar)
+
+<!-- ci probe 2026-12-23: verify main backend suite -->
