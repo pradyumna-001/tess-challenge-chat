@@ -168,3 +168,47 @@ async def test_mcp_tool_in_chat_and_denial_note(
     assert by_name["tool_call_denied"][0].tool_name == "mcp_filesystem_readonly"
     assert by_name["tool_call_denied"][0].error_code == "tool_permission_denied"
     assert by_name["tool_call_denied"][0].correlation_id == "mcp-chat-45b"
+
+
+@pytest.mark.asyncio
+async def test_chained_tool_calls_across_rounds(
+    async_client, db_session, test_user, auth_headers, monkeypatch
+):
+    """External MCP servers chain calls (Context7 resolve -> query,
+    issue #140): a tool call requested in the answer pass must run
+    in a second round instead of ending the turn empty."""
+    conv = Conversation(user_id=str(test_user.id), title="MCP chain proof")
+    db_session.add(conv)
+    await db_session.flush()
+
+    monkeypatch.setattr(
+        chat_mod,
+        "llm_stream",
+        _FakeLLMStream(
+            scripts=[
+                [("", "", [_mcp_call("mcp_time_now", {})])],
+                [("", "", [_mcp_call("mcp_calculator", {"expression": "2+2"})])],
+                [("Resultado: 4.", "Resultado: 4.", None)],
+            ]
+        ),
+    )
+
+    resp = await async_client.post(
+        f"/api/chat/{conv.id}/message",
+        json={"content": "Hora atual e depois calcule 2+2 via MCP."},
+        headers={**auth_headers, "X-Correlation-ID": "mcp-chain-140"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert "Resultado: 4." in resp.text
+
+    events = (
+        await db_session.execute(
+            select(AuditEvent)
+            .where(AuditEvent.conversation_id == str(conv.id))
+            .order_by(AuditEvent.created_at)
+        )
+    ).scalars().all()
+    succeeded = [
+        e.tool_name for e in events if e.event_name == "tool_call_succeeded"
+    ]
+    assert succeeded == ["mcp_time_now", "mcp_calculator"]
