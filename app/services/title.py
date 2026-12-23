@@ -731,7 +731,9 @@ async def _run_title_flow(
             )
             await db.commit()
     except Exception:
-        # Never let title generation break the conversation.
+        # Never let title generation break the conversation, but
+        # never swallow it silently either (CI main-red diagnosis).
+        logger.exception("title_generation_flow_failed")
         try:
             await db.rollback()
         except Exception:  # noqa: S110 — rollback failure is non-fatal
