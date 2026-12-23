@@ -318,21 +318,3 @@ def rate_limit_redis(monkeypatch):
         rate_limit_service, "_get_redis_client", lambda: fake
     )
     return fake
-
-
-# CI probe (temporary, do not merge): surface failure summary as a
-# GitHub annotation, since job logs require admin access.
-def pytest_terminal_summary(terminalreporter, exitstatus, config):
-    failed = terminalreporter.stats.get("failed", []) + terminalreporter.stats.get(
-        "error", []
-    )
-    for report in failed[:5]:
-        text = str(getattr(report, "longrepr", ""))[-1500:]
-        msg = text.replace("%", "%25").replace("\n", "%0A").replace("\r", "")
-        terminalreporter.write_line(
-            f"::error title=pytest failure {report.nodeid}::{msg}"
-        )
-    if not failed and exitstatus != 0:
-        terminalreporter.write_line(
-            f"::error title=pytest exit {exitstatus}::no failed reports captured"
-        )

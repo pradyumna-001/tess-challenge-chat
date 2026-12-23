@@ -645,7 +645,7 @@ async def _run_title_flow(
         # timing: test_first_reply_generates_title). Retry briefly
         # until the conversation commits.
         conv = None
-        for _attempt in range(20):
+        for _attempt in range(6):
             result = await db.execute(
                 select(Conversation).where(
                     Conversation.id == conversation_id,
@@ -655,7 +655,12 @@ async def _run_title_flow(
             conv = result.scalar_one_or_none()
             if conv is not None:
                 break
-            await db.rollback()
+            # Release the pooled connection while waiting: leaked
+            # fire-and-forget tasks retrying on conversations that
+            # never commit (rolled-back test transactions) otherwise
+            # hold connections for the whole retry window and starve
+            # the pool (full-suite CI failure, 1 failed/353 passed).
+            await db.close()
             await asyncio.sleep(0.5)
         if conv is None:
             return
