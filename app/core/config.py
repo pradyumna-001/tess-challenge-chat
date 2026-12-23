@@ -129,6 +129,7 @@ class Settings(BaseSettings):
     MCP_EXTERNAL_MAX_CHARS: int = 12_000
     MCP_CONTEXT7_URL: str = "https://mcp.context7.com/mcp"
     MCP_DEEPWIKI_URL: str = "https://mcp.deepwiki.com/mcp"
+    MCP_HUGGINGFACE_URL: str = "https://huggingface.co/mcp"
 
     # --- Cross-conversation memory (MAGMA-lite, ADR 046, issue #69) ---
     # Extraction runs off the reply path on a cheap model; retrieval

@@ -289,3 +289,13 @@ def test_deepwiki_registered_with_readonly_allowlist(monkeypatch):
     )
     # Ask latency measured ~8.8s in spike #139; timeout must cover it.
     assert deepwiki.timeout_seconds >= 30.0
+
+
+def test_huggingface_registered_with_readonly_allowlist(monkeypatch):
+    monkeypatch.setattr(mcp_service.settings, "MCP_EXTERNAL_ENABLED", True)
+    specs = {spec.server_id: spec for spec in mcp_service.servers()}
+    hf = specs["huggingface"]
+    assert hf.external is True
+    # hf_whoami (auth context) is deliberately not allowlisted.
+    assert hf.allowed_tools == frozenset({"hub_repo_details", "hf_fs"})
+    assert hf.exposed_name("hub_repo_details") == "mcp_hf_hub_repo_details"

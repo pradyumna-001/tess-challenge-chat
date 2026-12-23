@@ -134,6 +134,20 @@ def servers() -> list[McpServerSpec]:
                 exposed_prefix="mcp_deepwiki_",
             )
         )
+        # Hugging Face, measured keyless in spike #139 (details
+        # 381ms). Without a token the server lists hf_whoami,
+        # hub_repo_details and hf_fs; allowlist only the two
+        # read-only Hub tools — hf_whoami (auth context) stays out.
+        specs.append(
+            McpServerSpec(
+                server_id="huggingface",
+                url=settings.MCP_HUGGINGFACE_URL,
+                allowed_tools=frozenset({"hub_repo_details", "hf_fs"}),
+                external=True,
+                timeout_seconds=settings.MCP_EXTERNAL_TIMEOUT_SECONDS,
+                exposed_prefix="mcp_hf_",
+            )
+        )
     return specs
 
 
