@@ -1689,9 +1689,16 @@ async def _stream_turn_response(
                 state["tokens_used"] = None
 
                 # If the LLM requested tools, execute them and feed
-                # results back for a final answer pass (single tool
-                # round-trip in M3).
-                if tool_calls and not error and not user_cancelled:
+                # results back. Bounded multi-round loop (max 3 tool
+                # rounds): external MCP servers chain calls (Context7
+                # resolve-library-id -> query-docs, issue #140); a
+                # single round left the model with the library id and
+                # no answer. The last round runs without tools so the
+                # model must answer with text.
+                all_tool_results: list[dict[str, Any]] = []
+                for _tool_round in range(3):
+                    if not tool_calls or error or user_cancelled:
+                        break
                     state["tool_calls"] = tool_calls
 
                     # Audit: tool_call_started for each requested tool
@@ -1837,10 +1844,12 @@ async def _stream_turn_response(
                         or str(tr.get("tool_name") or "").startswith("mcp_")
                         for tr in tool_results
                     )
+                    next_calls: list[dict[str, Any]] = []
                     if not user_cancelled:
                         second_pass = _stream_with_heartbeats(
                             llm_stream(
                                 state,
+                                tools=turn_tools if _tool_round < 2 else None,
                                 model=turn_model,
                                 system_prompt=(
                                     turn_system_prompt
@@ -1861,7 +1870,7 @@ async def _stream_turn_response(
                                 if kind == "heartbeat":
                                     yield _SSE_HEARTBEAT
                                     continue
-                                delta, accumulated, _calls = item
+                                delta, accumulated, next_calls = item
                                 full_response = accumulated
                                 yield _sse("token", delta)
                                 await asyncio.sleep(0)
@@ -1870,11 +1879,14 @@ async def _stream_turn_response(
                         if cancel_event.is_set():
                             user_cancelled = True
                         total_tokens += state.get("tokens_used") or 0
+                        state["tokens_used"] = None
+                    all_tool_results.extend(tool_results)
+                    tool_calls = next_calls or []
 
-                if not error and not user_cancelled and tool_results:
-                    web_footer = _web_citation_footer(tool_results, full_response)
-                    web_note = _web_failure_note(tool_results, full_response)
-                    mcp_note = _mcp_failure_note(tool_results, full_response)
+                if not error and not user_cancelled and all_tool_results:
+                    web_footer = _web_citation_footer(all_tool_results, full_response)
+                    web_note = _web_failure_note(all_tool_results, full_response)
+                    mcp_note = _mcp_failure_note(all_tool_results, full_response)
                     # Notes and footer compose: a partial failure (one
                     # tool failed, another grounded the answer) must
                     # surface both, and a failed-only turn must never
