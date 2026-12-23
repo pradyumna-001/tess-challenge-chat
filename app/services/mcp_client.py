@@ -79,6 +79,14 @@ class McpClient:
             payload["id"] = request_id
         headers = {
             "Accept": "application/json, text/event-stream",
+            # Identifiable client (issue #140): several external MCP
+            # servers answer 403/timeout to anonymous agents, and a
+            # named UA lets operators rate-limit or contact us.
+            "User-Agent": (
+                "Trilha-MCP-Client/0.1.0 "
+                "(+https://github.com/pradyumna-001/tess-challenge-chat)"
+            ),
+            "MCP-Protocol-Version": _PROTOCOL_VERSION,
             "X-Trilha-MCP-Client": "1",
         }
         if self._session_id:

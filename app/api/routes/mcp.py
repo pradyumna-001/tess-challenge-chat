@@ -62,24 +62,33 @@ async def list_mcp_tools(
     # snapshot sync runs in a savepoint; the route owns the commit).
     await db.commit()
     rows = await mcp_service._registry_rows(db)
-    by_name = {row.tool_name: row for row in rows}
-    return [
-        McpToolOut(
-            server_id=entry["server_id"],
-            tool_name=name,
-            description=entry["description"] or None,
-            input_schema=entry["input_schema"],
-            schema_hash=by_name[name].schema_hash,
-            enabled=entry["enabled"],
-            permission_scope=entry["permission_scope"],
-            cost_model=by_name[name].cost_model,
-            last_health_check=by_name[name].last_health_check.isoformat()
-            if by_name[name].last_health_check
-            else None,
-            last_error=by_name[name].last_error,
+    # Snapshot keys are exposed names (external tools are prefixed,
+    # issue #140); registry rows keep the remote name per server.
+    by_key = {(row.server_id, row.tool_name): row for row in rows}
+    out = []
+    for name, entry in snapshot.items():
+        row = by_key.get(
+            (entry["server_id"], entry.get("remote_tool_name") or name)
         )
-        for name, entry in snapshot.items()
-    ]
+        if row is None:
+            continue
+        out.append(
+            McpToolOut(
+                server_id=entry["server_id"],
+                tool_name=name,
+                description=entry["description"] or None,
+                input_schema=entry["input_schema"],
+                schema_hash=row.schema_hash,
+                enabled=entry["enabled"],
+                permission_scope=entry["permission_scope"],
+                cost_model=row.cost_model,
+                last_health_check=row.last_health_check.isoformat()
+                if row.last_health_check
+                else None,
+                last_error=row.last_error,
+            )
+        )
+    return out
 
 
 @router.post("/mcp/tools/{tool_name}/call", response_model=McpCallOut)

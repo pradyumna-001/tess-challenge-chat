@@ -118,6 +118,17 @@ class Settings(BaseSettings):
     )
     MCP_REGISTRY_TTL_SECONDS: int = 300
 
+    # --- External MCP servers (issues #140-#142, spike #139) ---
+    # Free, read-only, no-key servers only (zero-cost rule). Each
+    # server is registered in code with a per-tool allowlist; this
+    # flag is the kill switch for all of them. External output is
+    # untrusted data: capped before it enters the prompt, with the
+    # truncation declared, and no user/conversation ids are sent.
+    MCP_EXTERNAL_ENABLED: bool = True
+    MCP_EXTERNAL_TIMEOUT_SECONDS: float = 15.0
+    MCP_EXTERNAL_MAX_CHARS: int = 12_000
+    MCP_CONTEXT7_URL: str = "https://mcp.context7.com/mcp"
+
     # --- Cross-conversation memory (MAGMA-lite, ADR 046, issue #69) ---
     # Extraction runs off the reply path on a cheap model; retrieval
     # injects a delimited, budgeted block of active facts. The
