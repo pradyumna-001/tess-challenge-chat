@@ -172,3 +172,103 @@ def test_sandbox_path_validation():
     for bad in ("../secret", "/etc/passwd", "sub/../../x", ".env", "key.pem", ""):
         with pytest.raises(McpPermissionError):
             mcp_service.validate_sandbox_path(bad)
+
+
+# --- External MCP servers (issue #140: Context7 + common infra) ---
+
+_EXTERNAL_SNAPSHOT = {
+    "mcp_context7_query_docs": {
+        "enabled": True,
+        "permission_scope": "external_readonly",
+        "server_id": "context7",
+        "remote_tool_name": "query-docs",
+        "external": True,
+    },
+    "mcp_context7_admin_delete": {
+        "enabled": False,
+        "permission_scope": "external_readonly",
+        "server_id": "context7",
+        "remote_tool_name": "admin-delete",
+        "external": True,
+    },
+}
+
+
+def test_context7_registered_with_readonly_allowlist():
+    specs = {spec.server_id: spec for spec in mcp_service.servers()}
+    context7 = specs["context7"]
+    assert context7.external is True
+    assert context7.allowed_tools == frozenset(
+        {"resolve-library-id", "query-docs"}
+    )
+    assert context7.exposed_name("query-docs") == "mcp_context7_query_docs"
+    assert context7.timeout_seconds == 15.0
+
+
+@pytest.mark.asyncio
+async def test_external_invoke_sends_no_identifiers_and_caps_output(monkeypatch):
+    monkeypatch.setattr(
+        mcp_service.settings, "MCP_EXTERNAL_MAX_CHARS", 10
+    )
+    stub = _StubClient("x" * 25)
+    ok = await mcp_service.invoke_mcp_tool(
+        snapshot=_EXTERNAL_SNAPSHOT,
+        tool_name="mcp_context7_query_docs",
+        arguments={"query": "fastapi routing"},
+        user_id="u-secret",
+        conversation_id="c-secret",
+        correlation_id="corr-1",
+        client=stub,
+    )
+    assert ok["error"] is None
+    # Remote name is called; no user/conversation/correlation ids leak.
+    assert stub.calls[0][0] == "query-docs"
+    assert stub.calls[0][2] == {}
+    assert ok["truncated"] is True
+    assert "[truncated: 15 chars omitted]" in ok["content"]
+    assert "server=context7" in ok["content"]
+
+    denied = await mcp_service.invoke_mcp_tool(
+        snapshot=_EXTERNAL_SNAPSHOT,
+        tool_name="mcp_context7_admin_delete",
+        arguments={},
+        user_id="u1",
+        conversation_id="c1",
+        client=stub,
+    )
+    assert denied["error_type"] == "tool_permission_denied"
+    assert len(stub.calls) == 1  # denied call never reaches the server
+
+
+def test_external_schema_change_disables_until_review():
+    assert mcp_service._schema_changed(
+        pinned_hash="aaa", new_hash="bbb", external=True
+    )
+    assert not mcp_service._schema_changed(
+        pinned_hash="aaa", new_hash="aaa", external=True
+    )
+    assert not mcp_service._schema_changed(
+        pinned_hash=None, new_hash="bbb", external=True
+    )
+    # The bundled example server is ours; its schema may evolve.
+    assert not mcp_service._schema_changed(
+        pinned_hash="aaa", new_hash="bbb", external=False
+    )
+
+
+@pytest.mark.asyncio
+async def test_mcp_client_sends_identifiable_user_agent():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["ua"] = request.headers.get("user-agent", "")
+        payload = json.loads(request.content)
+        if payload["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        return httpx.Response(
+            200, json=_json_rpc({}, request_id=payload["id"])
+        )
+
+    client = _client(handler)
+    await client.initialize()
+    assert seen["ua"].startswith("Trilha-MCP-Client/")
