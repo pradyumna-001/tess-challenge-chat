@@ -66,6 +66,21 @@ TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "google_drive_list_files",
+            "description": "List the user's Google Drive files (read-only). "
+            "Requires the user to have connected Google Drive; if not "
+            "connected or revoked, returns a legible fallback.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "max_results": {"type": "integer", "minimum": 1, "maximum": 50}
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "datetime_now",
             "description": "Get the current server time in a given IANA "
             "timezone (default America/Sao_Paulo).",
@@ -548,6 +563,8 @@ async def tool_execute(state: AgentState) -> AgentState:
                 conversation_id=str(state.get("conversation_id") or ""),
                 correlation_id=state.get("correlation_id"),
             )
+        elif tool_name == "google_drive_list_files":
+            result = await _run_drive_list(args, state)
         elif runner is None:
             result = {
                 "content": f"tool '{tool_name}' not available in this build",
@@ -728,6 +745,35 @@ def _run_datetime_now(args: dict[str, Any]) -> dict[str, Any]:
 # Each runner takes the validated ``args`` dict and returns a typed result
 # dict (``{content, error, error_type, source_url, title}``). Runners may be
 # sync or async; ``tool_execute`` handles both through one dispatch path.
+async def _run_drive_list(args: dict[str, Any], state: AgentState) -> dict[str, Any]:
+    """Google Drive list-files tool (issue #46): grant-gated, audited."""
+    from app.db.session import session_scope
+    from app.services import connectors as connector_svc
+
+    try:
+        max_results = int(args.get("max_results") or 10)
+    except (TypeError, ValueError):
+        max_results = 10
+    async with session_scope() as db:
+        try:
+            files = await connector_svc.list_drive_files(
+                db,
+                str(state.get("user_id") or ""),
+                max_results=max_results,
+                correlation_id=state.get("correlation_id"),
+                conversation_id=str(state.get("conversation_id") or "") or None,
+            )
+        except connector_svc.ConnectorError as exc:
+            return {"content": exc.fallback, "error": exc.fallback, "error_type": exc.code}
+    if not files:
+        return {"content": "Nenhum arquivo encontrado no Google Drive."}
+    lines = [
+        f"- {f.get('name')} ({f.get('mimeType')}, modificado em {f.get('modifiedTime')})"
+        for f in files
+    ]
+    return {"content": _cap_tool_content("\n".join(lines))}
+
+
 _TOOL_RUNNERS: dict[str, Any] = {
     "web_search": _run_web_search,
     "web_scrape": _run_web_scrape,

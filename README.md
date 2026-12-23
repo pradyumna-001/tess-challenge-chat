@@ -167,3 +167,13 @@ cd frontend && npm install && npm run dev  # porta 5173
 - `REDIS_URL` — Redis (local) / gerenciado (deploy)
 - `TAVILY_API_KEY` — busca/scraping (não commitar)
 - `RAILWAY_TOKEN` — token de deploy (não commitar)
+
+## Conector Google Drive (issue #46)
+
+Read-only, por usuário, revogável e auditado. Para ativar: crie um cliente
+OAuth 2.0 (Web) no Google Cloud com a Drive API habilitada, registre o
+redirect `https://<dominio>/api/connectors/google-drive/callback` e defina
+`GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` e
+`GOOGLE_OAUTH_REDIRECT_URI` no ambiente. Sem essas variáveis o conector
+fica desligado (`configured=false`). Tokens são criptografados em repouso
+e apagados na revogação; nenhum segredo vai para o repositório.

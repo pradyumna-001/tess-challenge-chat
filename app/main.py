@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
+from app.api.routes.connectors import router as connectors_router
 from app.api.routes.conversations import router as conversations_router
 from app.api.routes.credits import router as credits_router
 from app.api.routes.health import router as health_router
@@ -55,6 +56,7 @@ app.include_router(mcp_example_router)
 app.include_router(shares_router, prefix="/api")
 app.include_router(uploads_router, prefix="/api")
 app.include_router(memories_router, prefix="/api")
+app.include_router(connectors_router, prefix="/api")
 
 # Serve frontend static assets (JS/CSS from Vite build).
 _STATIC_DIR = os.path.join(

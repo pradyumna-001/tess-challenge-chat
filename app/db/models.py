@@ -666,3 +666,38 @@ class Memory(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
     )
+
+
+class ConnectorGrant(Base):
+    """Per-user external connector grant (issue #46).
+
+    One row per (user, provider). OAuth tokens are stored encrypted
+    (Fernet, key derived from SECRET_KEY) and wiped on revocation;
+    ``revoked_at`` marks the denial point audited at revoke time.
+    """
+
+    __tablename__ = "connector_grants"
+    __table_args__ = (
+        UniqueConstraint("user_id", "provider", name="uq_connector_grants_user_provider"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    access_token_encrypted: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    refresh_token_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    scope: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
+    )
