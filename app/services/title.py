@@ -637,13 +637,26 @@ async def _run_title_flow(
 ) -> None:
     """Shared logic for apply_title_after_first_reply."""
     try:
-        result = await db.execute(
-            select(Conversation).where(
-                Conversation.id == conversation_id,
-                Conversation.user_id == user_id,
+        # The chat route schedules this task from inside the
+        # streaming generator, before the turn's final commit: on a
+        # brand-new conversation the row may not be visible to this
+        # session yet. Returning here lost the generated title
+        # permanently (CI failure on main after #137 changed turn
+        # timing: test_first_reply_generates_title). Retry briefly
+        # until the conversation commits.
+        conv = None
+        for _attempt in range(20):
+            result = await db.execute(
+                select(Conversation).where(
+                    Conversation.id == conversation_id,
+                    Conversation.user_id == user_id,
+                )
             )
-        )
-        conv = result.scalar_one_or_none()
+            conv = result.scalar_one_or_none()
+            if conv is not None:
+                break
+            await db.rollback()
+            await asyncio.sleep(0.5)
         if conv is None:
             return
 
