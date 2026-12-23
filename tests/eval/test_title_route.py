@@ -91,8 +91,13 @@ async def _fail_generate_title(user_message, assistant_message, client=None):
 
 
 async def _title_of(db_session, user_id):
+    # The title job commits from its own session; populate_existing
+    # refreshes the identity-mapped row so polling reads the
+    # committed title, not the provisional one loaded earlier.
     result = await db_session.execute(
-        select(Conversation).where(Conversation.user_id == str(user_id))
+        select(Conversation)
+        .where(Conversation.user_id == str(user_id))
+        .execution_options(populate_existing=True)
     )
     return result.scalars().first()
 
@@ -116,7 +121,22 @@ async def test_first_reply_generates_title(db_session, monkeypatch):
         if conv and conv.title == "Título da busca":
             updated = True
             break
-    assert updated, f"title not generated, still: {conv.title if conv else None}"
+    if not updated:
+        events = (
+            await db_session.execute(
+                select(AuditEvent).where(
+                    AuditEvent.event_name == "conversation_titled"
+                )
+            )
+        ).scalars().all()
+        diag = [
+            (e.status, e.error_message, e.event_metadata) for e in events
+        ]
+        assert updated, (
+            f"title not generated, still: {conv.title if conv else None}; "
+            f"titled events: {diag}; "
+            f"pending title tasks: {len(title_mod._pending_title_tasks)}"
+        )
 
     # Title appears in the conversation list.
     app.dependency_overrides[get_db] = await _override_get_db(db_session)
