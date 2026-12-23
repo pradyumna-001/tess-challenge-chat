@@ -106,6 +106,13 @@ export default function ChatList() {
           >
             Memórias
           </button>
+          <button
+            onClick={() => navigate("/settings")}
+            className="btn btn--ghost"
+            aria-label="Abrir configurações e conectores"
+          >
+            Configurações
+          </button>
           <LogoutButton />
         </div>
       </header>

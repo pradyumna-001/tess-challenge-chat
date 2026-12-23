@@ -8,6 +8,7 @@ import ChatList from "./pages/ChatList";
 import ChatView from "./pages/ChatView";
 import ShareView from "./pages/ShareView";
 import Memories from "./pages/Memories";
+import Settings from "./pages/Settings";
 import ProtectedRoute from "./routes/ProtectedRoute";
 import NotFound from "./pages/NotFound";
 
@@ -61,6 +62,14 @@ function App() {
             element={
               <ProtectedRoute>
                 <Memories />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/settings"
+            element={
+              <ProtectedRoute>
+                <Settings />
               </ProtectedRoute>
             }
           />
