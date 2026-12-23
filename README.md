@@ -1,6 +1,6 @@
 # Trilha
 
-**Demo ao vivo:** https://tess-challenge-chat-production.up.railway.app
+**Demo ao vivo:** https://trilha-chat.up.railway.app
 
 ## Conta demo
 
@@ -122,7 +122,7 @@ LangGraph + FastAPI · React com TypeScript · PostgreSQL (SQLAlchemy async + Al
 
 **Plataforma:** Railway — container Docker único com PostgreSQL e Redis gerenciados.
 
-**Demo ao vivo:** https://tess-challenge-chat-production.up.railway.app
+**Demo ao vivo:** https://trilha-chat.up.railway.app
 
 **Health check:** `GET /api/health` retorna `{"status": "ok", "dependencies": {"db": "ok", "redis": "ok", "llm": "ok", "tools": "ok"}}` (HTTP 200 com todas as dependências acessíveis; HTTP 503 degradado quando alguma está fora).
 

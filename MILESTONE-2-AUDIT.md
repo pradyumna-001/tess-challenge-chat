@@ -47,7 +47,7 @@ Legend: `Proven` = executed passing test/live observation; `Implemented-unverifi
 ### #5 — M2-05: Initial deploy — public link, health check, Docker container — Implemented-unverified
 - Criterion (verbatim): "Public link opens in anonymous window"; "/health returns 200 with all dependencies ok"; "Docker HEALTHCHECK passes".
 - Spec anchor: R6 "Aplicação deployada em uma cloud e acessível por um link público."
-- Implementation: `Dockerfile` (HEALTHCHECK `http://localhost:8000/api/health`, CMD `alembic upgrade head && seed && uvicorn`); `railway.toml` (`healthcheckPath = "/api/health"`); `app/api/routes/health.py` deep check (db, redis, llm, tools); README public link `https://tess-challenge-chat-production.up.railway.app`.
+- Implementation: `Dockerfile` (HEALTHCHECK `http://localhost:8000/api/health`, CMD `alembic upgrade head && seed && uvicorn`); `railway.toml` (`healthcheckPath = "/api/health"`); `app/api/routes/health.py` deep check (db, redis, llm, tools); README public link `https://trilha-chat.up.railway.app`.
 - Executed evidence: local `/api/health` returns 200/503 (`tests/eval/test_deploy.py::TestLocalInstance::test_health_endpoint_works` passed). Deployed-instance health check NOT executed — `DEPLOY_URL` env var not set, so `TestDeployedInstance` skipped.
 - Final-outcome check: stranger/anonymous access to public link not verified live. README claims link live but no executed observation.
 - Gap / risk: R6 requires the public link to work for an evaluator in an incognito window. Code reads correct; live proof missing.

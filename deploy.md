@@ -4,7 +4,7 @@ Single Docker container on Railway Hobby, with managed PostgreSQL and Redis add-
 
 ## Public link
 
-https://tess-challenge-chat-production.up.railway.app
+https://trilha-chat.up.railway.app
 
 ## Architecture on deploy
 

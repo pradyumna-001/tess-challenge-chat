@@ -28,7 +28,7 @@ async def deploy_client(db_session):
 
 
 # Check if we're testing against deployed instance
-DEPLOY_URL = os.getenv("DEPLOY_URL")  # e.g., "https://tess-challenge-chat-production.up.railway.app"
+DEPLOY_URL = os.getenv("DEPLOY_URL")  # e.g., "https://trilha-chat.up.railway.app"
 USE_DEPLOYED = DEPLOY_URL is not None
 
 
