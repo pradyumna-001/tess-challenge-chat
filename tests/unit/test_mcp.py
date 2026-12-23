@@ -194,7 +194,8 @@ _EXTERNAL_SNAPSHOT = {
 }
 
 
-def test_context7_registered_with_readonly_allowlist():
+def test_context7_registered_with_readonly_allowlist(monkeypatch):
+    monkeypatch.setattr(mcp_service.settings, "MCP_EXTERNAL_ENABLED", True)
     specs = {spec.server_id: spec for spec in mcp_service.servers()}
     context7 = specs["context7"]
     assert context7.external is True

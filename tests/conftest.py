@@ -47,6 +47,12 @@ from app.core.config import settings
 from app.core.security import create_access_token
 from app.db.models import Base, User
 
+# External MCP servers (#140+) are real third-party services; tests
+# must never call them (network, rate limits, tool payloads leaking
+# into chat tests). Unit tests that cover registration re-enable
+# the flag explicitly with monkeypatch.
+settings.MCP_EXTERNAL_ENABLED = False
+
 
 # ---------------------------------------------------------------------------
 # Session-scoped test database (testcontainers locally, GitHub Actions service on CI)
