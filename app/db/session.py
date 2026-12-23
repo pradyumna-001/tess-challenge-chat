@@ -7,6 +7,7 @@ the module-level engine would otherwise stay bound to the placeholder URL read
 at import time.
 """
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -20,19 +21,34 @@ from app.core.config import settings
 
 _engine = None
 _engine_url = None
+_engine_loop = None
 
 
 def _get_engine():
     """Create (once) and return the engine for the current DATABASE_URL.
 
     Re-creates the engine if ``settings.DATABASE_URL`` changed since the last
-    call (e.g. tests re-pointing settings at a test container after import).
+    call (e.g. tests re-pointing settings at a test container after import),
+    or if the running event loop changed: asyncpg pool connections are bound
+    to the loop that created them, so an engine cached across loops (the
+    test suite runs each test on a fresh loop) hands out dead connections
+    and background tasks hang on checkout (main CI red after #137:
+    test_first_reply_generates_title starved behind leaked title tasks).
     """
-    global _engine, _engine_url
+    global _engine, _engine_url, _engine_loop
     url = settings.DATABASE_URL
-    if _engine is None or _engine_url != url:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if (
+        _engine is None
+        or _engine_url != url
+        or (loop is not None and _engine_loop is not loop)
+    ):
         _engine = create_async_engine(url, echo=False, pool_pre_ping=True)
         _engine_url = url
+        _engine_loop = loop
     return _engine
 
 

@@ -1259,6 +1259,8 @@ async def _stream_turn_response(
         user_cancelled = False
         memory_ids_injected: list[str] = []
         memory_tokens_estimated = 0
+        pending_title_kwargs: dict[str, Any] | None = None
+        pending_memory_kwargs: dict[str, Any] | None = None
 
         async def _finalize_turn(
             session: AsyncSession, *, check_existing: bool = False
@@ -1272,7 +1274,7 @@ async def _stream_turn_response(
             finalize already committed before being cancelled, keyed
             by the per-turn ``turn_key`` in the completion metadata.
             """
-            nonlocal completion_done
+            nonlocal completion_done, pending_title_kwargs, pending_memory_kwargs
             if completion_done:
                 return
             if check_existing:
@@ -1315,13 +1317,19 @@ async def _stream_turn_response(
                 # the task was added after the StreamingResponse had
                 # already been returned (issue #99).
                 if is_first_exchange and persisted_now and not user_cancelled:
-                    schedule_title_after_first_reply(
-                        conversation_id=conv_id,
-                        user_id=user_id,
-                        user_message=message_content,
-                        assistant_message=full_response,
-                        correlation_id=correlation_id or turn_key,
-                    )
+                    # Deferred until after the final commit below:
+                    # scheduling here raced the turn transaction —
+                    # the title task (own session) blocked on rows
+                    # this session still held, and on a brand-new
+                    # conversation could not see it at all (main CI
+                    # red after #137, test_first_reply_generates_title).
+                    pending_title_kwargs = {
+                        "conversation_id": conv_id,
+                        "user_id": user_id,
+                        "user_message": message_content,
+                        "assistant_message": full_response,
+                        "correlation_id": correlation_id or turn_key,
+                    }
 
                 # Cross-conversation memory (issue #69): extract
                 # durable facts the user stated about themselves off
@@ -1329,11 +1337,11 @@ async def _stream_turn_response(
                 # only the persisted user text (never tool, web, PDF
                 # or image content) and is idempotent per message.
                 if persisted_now and not user_cancelled and not error:
-                    memory_service.schedule_memory_extraction(
-                        conversation_id=conv_id,
-                        user_id=user_id,
-                        correlation_id=correlation_id or turn_key,
-                    )
+                    pending_memory_kwargs = {
+                        "conversation_id": conv_id,
+                        "user_id": user_id,
+                        "correlation_id": correlation_id or turn_key,
+                    }
             turn_latency_ms = int((time.perf_counter() - start) * 1000)
             state["tokens_used"] = total_tokens or None
             # Audit records the model that actually served the turn: a
@@ -1493,6 +1501,18 @@ async def _stream_turn_response(
             )
             await session.commit()
             completion_done = True
+
+            # Post-commit background work (title + memory): both run
+            # on their own sessions and must not contend with the
+            # turn transaction's locks or uncommitted rows.
+            if pending_title_kwargs is not None:
+                schedule_title_after_first_reply(**pending_title_kwargs)
+                pending_title_kwargs = None
+            if pending_memory_kwargs is not None:
+                memory_service.schedule_memory_extraction(
+                    **pending_memory_kwargs
+                )
+                pending_memory_kwargs = None
 
         # Credit cap gate (ADR 013): reserve before any provider call.
         # A refused reserve blocks the turn with a legible SSE error and
